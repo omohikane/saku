@@ -49,14 +49,14 @@ SAKU comes with a built-in set of tools located in `saku/tools/`:
 | `APPEND_FILE` | Appends content to a file. Supports `heading=` to insert under a specific `##` section. Refuses built-in tool names under `tools/`. |
 | `SEARCH_NOTES` | Performs a case-insensitive keyword search on markdown files inside the vault. |
 | `WEB_SEARCH` | Searches the web via DuckDuckGo Lite (no API key needed). Distinct domains are ranked first; `limit=` (1–10, default 5) caps the results. |
-| `FETCH_URL` | Fetches and returns the text content of a web page. |
+| `FETCH_URL` | Fetches and returns the text content of a web page. The SSRF guard resolves the host and requires every address to be globally routable (loopback, private, link-local, reserved, multicast, unspecified and CGNAT are refused, including IPv4 embedded in IPv6 forms), rejects `localhost`/`*.localhost`/`*.local` and percent-encoded hostnames before lookup, and re-checks every redirect. Proxy environment variables are ignored so the check and the connection are both direct. A DNS-rebinding race between the check and the connect remains possible. |
 | `EXECUTE_CODE` | Runs Python code in the `study/` directory (5s timeout; on timeout its process group is killed). Not isolated: the child env is allow-listed (no `HTTP_PROXY`/`HTTPS_PROXY`, which can embed credentials), but a same-uid child can still read the daemon's `/proc` environment and files (#164). |
 | `DELETE_FILE` | Deletes a file in allowed directories (blocks system files and `saku/tools/`). |
 | `MOVE_FILE` | Moves or renames a file within allowed directories. Refuses a built-in tool name as either source or destination. |
 | `RUN_TESTS` | Executes the SAKU test suite (`test_saku.py`) and returns results. |
 | `GREP_CODE` | Searches Python source code in `saku/tools/` and `tools/` with regex. |
 | `GIT` | Runs limited git commands (status, diff, add, commit, log, branch only). |
-| `API_CALL` | Makes HTTP GET/POST calls to external APIs (blocks private/localhost addresses). |
+| `API_CALL` | Makes HTTP GET/POST calls to external APIs. The SSRF guard resolves the host and requires every address to be globally routable (loopback, private, link-local, reserved, multicast, unspecified and CGNAT are refused, including IPv4 embedded in IPv6 forms), rejects `localhost`/`*.localhost`/`*.local` and percent-encoded hostnames before lookup, and re-checks every redirect. Proxy environment variables are ignored so the check and the connection are both direct. A DNS-rebinding race between the check and the connect remains possible. |
 | `SWITCH_PROFILE` | Switches the active LLM profile (local, openai, openrouter, anthropic). |
 | `WIKI` | Creates/updates knowledge-base notes in `wiki/`, adds `[[links]]`, and regenerates the index (`op="index"`). |
 
