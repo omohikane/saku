@@ -48,7 +48,7 @@ graph TD
   - `principles/`: Deduced insights, guidelines, and lessons.
   - `blog/`: Working drafts of blogs and other output files.
   - `study/`: Sandbox for running Python code experiments.
-  - `tools/`: SAKU's own user-created tools (created at runtime, override saku/tools/).
+  - `tools/`: SAKU's own user-created tools (created at runtime; custom names take priority over `saku/tools/`, but a built-in tool's name is reserved, #160).
 
 ---
 

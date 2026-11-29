@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from saku.config import get_path_policy, normalize_memory_path
+from saku.config import get_path_policy, is_reserved_tool_path, normalize_memory_path
 
 
 def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
@@ -22,6 +22,8 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
         return f"[DENY] invalid target path: {dst}"
 
     for name, clean in [("source", clean_src), ("target", clean_dst)]:
+        if is_reserved_tool_path(clean):
+            return f"[DENY] cannot move {name}: {clean} is a built-in tool name"
         if clean in policy.delete_denied_exact:
             return f"[DENY] cannot move {name}: {clean}"
 
@@ -40,6 +42,22 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
 
     if not target_src.exists():
         return f"[ERROR] source not found: {src}"
+
+    # A directory moved *into* the top-level tools/ lands its files at the
+    # shadow root, where a reserved name is silently ignored (#160). Moves
+    # within tools/ and into tools/<sub>/ stay allowed.
+    if clean_dst == "tools":
+        if target_src.is_dir():
+            return (
+                "[DENY] cannot move a directory into tools/: a built-in tool name "
+                "inside it would be ignored (move files under tools/<sub>/ instead)"
+            )
+        if is_reserved_tool_path(f"tools/{target_src.name}"):
+            return (
+                f"[DENY] cannot move {target_src.name} into tools/: "
+                "it is a built-in tool name"
+            )
+
     if target_dst.exists():
         return f"[ERROR] target already exists: {dst}"
 

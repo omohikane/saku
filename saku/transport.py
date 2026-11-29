@@ -10,12 +10,22 @@ import sys
 import traceback
 from pathlib import Path
 
+from .config import reserved_tool_names
+
 
 def _tool_candidates(name_lower: str, memory_root: Path, code_root: Path) -> list[Path]:
-    return [
-        memory_root / "tools" / f"{name_lower}.py",  # SAKU's own tools
-        code_root / "tools" / f"{name_lower}.py",  # built-in tools (saku/tools)
-    ]
+    """Tool search order: memory/tools/ first, then saku/tools/.
+
+    A memory file whose stem matches a built-in tool is skipped (#160): the
+    write tools refuse to create one, and this also ignores a file already on
+    disk, so a shadow written before that guard stops taking effect after a
+    restart. Custom tool names keep taking priority.
+    """
+    candidates: list[Path] = []
+    if name_lower not in reserved_tool_names():
+        candidates.append(memory_root / "tools" / f"{name_lower}.py")  # SAKU's own tools
+    candidates.append(code_root / "tools" / f"{name_lower}.py")  # built-in tools (saku/tools)
+    return candidates
 
 
 # ── Single-bracket tool calls (issue #47) ────────────────

@@ -297,6 +297,37 @@ def _entry_matches(rel: str, entry: str) -> bool:
     return rel == base or rel.startswith(base + "/")
 
 
+def reserved_tool_names() -> frozenset[str]:
+    """Lowercase stems of the built-in tool modules (``saku/tools/*.py``).
+
+    The set is derived from the modules that actually exist, not hardcoded, so a
+    new built-in is protected without touching this function (#160).
+    """
+    return frozenset(
+        p.stem.lower()
+        for p in (CODE_ROOT / "tools").glob("*.py")
+        if p.stem != "__init__"
+    )
+
+
+def is_reserved_tool_path(rel: str) -> bool:
+    """Whether ``rel`` would shadow a built-in tool (``tools/<builtin>.py``).
+
+    Only the exact top-level path is reserved: ``tools/sub/<name>.py`` or a file
+    with another extension can never replace a built-in, and custom tool names
+    stay available. The comparison is case-insensitive because a case variant
+    (``tools/WRITE_FILE.py``, or ``.PY`` on a case-insensitive filesystem)
+    resolves to the same module a built-in lookup would load.
+    """
+    normalized = normalize_memory_path(rel)
+    if normalized is None:
+        return False
+    parts = normalized.split("/")
+    if len(parts) != 2 or parts[0] != "tools" or not parts[1].lower().endswith(".py"):
+        return False
+    return parts[1][:-3].lower() in reserved_tool_names()
+
+
 def normalize_memory_path(path: str) -> str | None:
     """Lexically normalize a memory-relative path for policy decisions (#124).
 

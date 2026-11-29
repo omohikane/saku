@@ -10,7 +10,12 @@ instead of relying on the prompt.
 import re
 from pathlib import Path
 
-from saku.config import META_SECTION_HEADINGS, get_path_policy, normalize_memory_path
+from saku.config import (
+    META_SECTION_HEADINGS,
+    get_path_policy,
+    is_reserved_tool_path,
+    normalize_memory_path,
+)
 
 
 def _section_headings(text: str) -> list[str]:
@@ -29,6 +34,9 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
     rel = normalize_memory_path(path)
     if rel is None:
         return f"[DENY] invalid path: {path}"
+
+    if is_reserved_tool_path(rel):
+        return f"[DENY] {rel} is a built-in tool name; built-in tools cannot be replaced"
 
     if rel in policy.write_denied_exact:
         return f"[DENY] {rel} cannot be overwritten with WRITE_FILE. Use APPEND_FILE to add entries."

@@ -7,7 +7,7 @@ directly after the matching ## heading line, before the next ## or ### heading.
 import re
 from pathlib import Path
 
-from saku.config import get_path_policy, normalize_memory_path
+from saku.config import get_path_policy, is_reserved_tool_path, normalize_memory_path
 
 
 def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
@@ -23,6 +23,9 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
     rel = normalize_memory_path(path)
     if rel is None:
         return f"[DENY] cannot append to: {path}"
+
+    if is_reserved_tool_path(rel):
+        return f"[DENY] {rel} is a built-in tool name; built-in tools cannot be replaced"
 
     if rel == "meta.md" and not heading:
         return "[ERROR] meta.md requires heading= parameter to specify which ## section to append to"

@@ -29,9 +29,11 @@ SAKU has two tool layers:
 | Layer | Location | Managed by | Overridable |
 |---|---|---|---|
 | **System Tools** | `saku/tools/` | Developer (you) | No (read-only for SAKU) |
-| **SAKU's Own Tools** | `memory/tools/` | SAKU itself | Yes (takes priority over system tools) |
+| **SAKU's Own Tools** | `memory/tools/` | SAKU itself | Yes (custom names only; built-in names are reserved) |
 
-When SAKU calls a tool, `memory/tools/` is checked first. If the tool exists there, it takes precedence. Otherwise, `saku/tools/` is used as fallback.
+When SAKU calls a tool, `memory/tools/` is checked first. If the tool exists there, it takes precedence — unless its filename matches a built-in tool, whose name is reserved. Otherwise, `saku/tools/` is used as fallback.
+
+Built-in tool names are reserved in `memory/tools/`: `WRITE_FILE`, `APPEND_FILE` and `MOVE_FILE` refuse a top-level `tools/<builtin>.py` (case-insensitive), so SAKU cannot replace a built-in tool. The names are derived from `saku/tools/*.py`. `DELETE_FILE` deliberately still allows removing such a file, so a shadow written before this rule existed can be cleaned up; `transport` already ignores it.
 
 ---
 
@@ -43,14 +45,14 @@ SAKU comes with a built-in set of tools located in `saku/tools/`:
 |---|---|
 | `LIST_DIR` | Lists files and subdirectories relative to the memory directory. |
 | `READ_FILE` | Reads the contents of a text file inside memory or vault directory (truncated if too long). |
-| `WRITE_FILE` | Writes or overwrites a text file in allowed memory sub-directories. |
-| `APPEND_FILE` | Appends content to a file. Supports `heading=` to insert under a specific `##` section. |
+| `WRITE_FILE` | Writes or overwrites a text file in allowed memory sub-directories. Refuses built-in tool names under `tools/`. |
+| `APPEND_FILE` | Appends content to a file. Supports `heading=` to insert under a specific `##` section. Refuses built-in tool names under `tools/`. |
 | `SEARCH_NOTES` | Performs a case-insensitive keyword search on markdown files inside the vault. |
 | `WEB_SEARCH` | Searches the web via DuckDuckGo Lite (no API key needed). Distinct domains are ranked first; `limit=` (1–10, default 5) caps the results. |
 | `FETCH_URL` | Fetches and returns the text content of a web page. |
 | `EXECUTE_CODE` | Runs Python code in the `study/` directory (5s timeout; on timeout its process group is killed). Not isolated: the child env is allow-listed (no `HTTP_PROXY`/`HTTPS_PROXY`, which can embed credentials), but a same-uid child can still read the daemon's `/proc` environment and files (#164). |
 | `DELETE_FILE` | Deletes a file in allowed directories (blocks system files and `saku/tools/`). |
-| `MOVE_FILE` | Moves or renames a file within allowed directories. |
+| `MOVE_FILE` | Moves or renames a file within allowed directories. Refuses a built-in tool name as either source or destination. |
 | `RUN_TESTS` | Executes the SAKU test suite (`test_saku.py`) and returns results. |
 | `GREP_CODE` | Searches Python source code in `saku/tools/` and `tools/` with regex. |
 | `GIT` | Runs limited git commands (status, diff, add, commit, log, branch only). |
@@ -105,6 +107,8 @@ To make the agent aware of your tool, describe its usage in `saku/core.py` under
 
 ## SAKU's Own Tools (runtime-created)
 
-SAKU can create and modify its own tools in `memory/tools/` using `WRITE_FILE` or `APPEND_FILE`. These tools use the same interface as system tools and take priority over built-in tools with the same name.
+SAKU can create and modify its own tools in `memory/tools/` using `WRITE_FILE` or `APPEND_FILE`. These tools use the same interface as system tools. A custom name takes priority over a built-in tool, but a built-in tool's name is reserved: `memory/tools/write_file.py` is ignored and `WRITE_FILE` stays the built-in one, so a custom tool must use a name of its own (e.g. `tools/my_tool.py`). Moving a directory into the top-level `tools/` is refused for the same reason; moves within `tools/` and into `tools/<sub>/` are allowed.
 
-Example: SAKU can override `READ_FILE` by writing to `tools/read_file.py` in its memory directory.
+Example: `tools/my_tool.py` becomes `[[MY_TOOL]]`; its `run()` return value becomes the tool result.
+
+> **Migration:** when a new built-in tool is added, an existing `memory/tools/<same-name>.py` is ignored silently — `transport` skips it without a warning, so the built-in runs instead. Rename the custom tool (and update any calls to it) or delete the file.
