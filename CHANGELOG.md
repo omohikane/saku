@@ -9,6 +9,7 @@ and this project adheres to https://semver.org/spec/v2.0.0.html.
 
 ### Fixed
 
+- `EXECUTE_CODE` no longer hands the daemon's whole environment to model-provided code (#159): the child gets an allow-listed environment (`PATH`, `HOME`, `LANG`, `LC_*`, `TERM`, `TMPDIR`, `TZ`, `NO_PROXY`/`no_proxy`, the common TLS trust variables, and the tool's own `PYTHONPATH`), and any name matching `*_API_KEY` / `*TOKEN*` / `*SECRET*` / `*PASSWORD*` / `*CREDENTIAL*` is dropped. `HTTP_PROXY` / `HTTPS_PROXY` are deliberately omitted because they can embed credentials. The child runs under `sys.executable` with stdin closed and its own process group; on timeout that group is killed and reaped with bounded waits, so ordinary grandchildren do not outlive the call and a pipe-holding process that escaped the group cannot hang the daemon. This is not isolation: a same-uid child can still read the daemon's environment through `/proc/<ppid>/environ` and reach the same files, which is #164. `docs/TOOLS.md` no longer calls the tool "sandboxed".
 - A memory-repository commit whose push failed is no longer stranded: when the pathspec has nothing new to commit, `saku sync` checks whether the local branch is ahead of its upstream and pushes the pending commit (after the usual pull-rebase). Previously every later sync answered "no changes to commit" while the commit sat unpushed — which is what a network outage during the GitHub API incident produced.
 
 ### Added

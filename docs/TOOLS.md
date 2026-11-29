@@ -48,7 +48,7 @@ SAKU comes with a built-in set of tools located in `saku/tools/`:
 | `SEARCH_NOTES` | Performs a case-insensitive keyword search on markdown files inside the vault. |
 | `WEB_SEARCH` | Searches the web via DuckDuckGo Lite (no API key needed). Distinct domains are ranked first; `limit=` (1–10, default 5) caps the results. |
 | `FETCH_URL` | Fetches and returns the text content of a web page. |
-| `EXECUTE_CODE` | Runs Python code inside the sandboxed `study/` directory (5s timeout). |
+| `EXECUTE_CODE` | Runs Python code in the `study/` directory (5s timeout; on timeout its process group is killed). Not isolated: the child env is allow-listed (no `HTTP_PROXY`/`HTTPS_PROXY`, which can embed credentials), but a same-uid child can still read the daemon's `/proc` environment and files (#164). |
 | `DELETE_FILE` | Deletes a file in allowed directories (blocks system files and `saku/tools/`). |
 | `MOVE_FILE` | Moves or renames a file within allowed directories. |
 | `RUN_TESTS` | Executes the SAKU test suite (`test_saku.py`) and returns results. |
