@@ -5,6 +5,9 @@ body must keep the canonical `## ` section structure (see
 `config.META_SECTION_HEADINGS` and `memory/meta.template.md`). The model used to
 drop or rename sections when overwriting, so the rule is enforced here in code
 instead of relying on the prompt.
+
+The policy runs on the *resolved* path (#165): an existing symlink inside memory
+must not reach a denied file or a built-in tool name under another name.
 """
 
 import re
@@ -15,6 +18,7 @@ from saku.config import (
     get_path_policy,
     is_reserved_tool_path,
     normalize_memory_path,
+    resolve_memory_path,
 )
 
 
@@ -31,9 +35,13 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
     if not body.strip():
         return "[ERROR] content is empty"
 
-    rel = normalize_memory_path(path)
-    if rel is None:
+    lexical = normalize_memory_path(path)
+    if lexical is None:
         return f"[DENY] invalid path: {path}"
+
+    rel = resolve_memory_path(base, lexical)
+    if rel is None:
+        return "[DENY] scope outside memory directory"
 
     if is_reserved_tool_path(rel):
         return f"[DENY] {rel} is a built-in tool name; built-in tools cannot be replaced"
@@ -54,10 +62,22 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
                 "内容の追記は [[APPEND_FILE path=\"meta.md\" heading=\"...\"]] を使ってください。"
             )
 
-    target = (base / rel).resolve()
-    if not target.is_relative_to(base.resolve()):
-        return "[DENY] scope outside memory directory"
+    # Re-validate immediately before writing: re-resolve the already-resolved
+    # path and re-run the same policy checks. A component swapped for a symlink
+    # after the first check makes resolution differ (or land on a denied path)
+    # and is refused. This does not remove the race — the window remains
+    # between this check and the write below.
+    again = resolve_memory_path(base, rel)
+    if again != rel:
+        return "[DENY] path changed during the check"
+    if is_reserved_tool_path(again):
+        return f"[DENY] {again} is a built-in tool name; built-in tools cannot be replaced"
+    if again in policy.write_denied_exact:
+        return f"[DENY] {again} cannot be overwritten with WRITE_FILE. Use APPEND_FILE to add entries."
+    if not policy.is_write_allowed(again):
+        return f"[DENY] cannot write to: {path}"
 
+    target = base / again
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(body, encoding="utf-8")
 

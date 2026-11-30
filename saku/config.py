@@ -4,6 +4,7 @@ Reads config.toml from the repo root (the parent of saku/).
 Provides ``LlmConfig`` to pass LLM settings per call.
 """
 
+import errno
 import os
 import posixpath
 import re
@@ -356,6 +357,48 @@ def normalize_memory_path(path: str) -> str | None:
     if rel in ("", ".", "..") or rel.startswith("../"):
         return None
     return rel
+
+
+def resolve_memory_path(base: Path, rel: str) -> str | None:
+    """Resolve a normalized memory-relative path and return it base-relative.
+
+    ``normalize_memory_path()`` is deliberately lexical, so an existing symlink
+    inside memory (``study/x.md -> ../meta.md``) passes the policy under its own
+    name and the write then follows the link to a denied file (#165). Mutation
+    tools therefore normalize, call this helper, and run the policy on the
+    returned path instead of the lexical one. ``resolve()`` is non-strict: a
+    path that does not exist yet resolves through its existing parent, so
+    ordinary new files keep working.
+
+    Returns ``None`` when the resolved target leaves ``base`` (an escaping
+    symlink, or ``..``) or when resolution itself fails (a symlink loop). The
+    base itself resolves to ``"."``.
+
+    This is best-effort, not a sandbox: a symlink created *between* this check
+    and the write (TOCTOU) is not seen by it. Everything runs as one user, so a
+    same-uid writer can always race the tool; the check removes the static
+    bypass (a link committed or created earlier), not the race.
+    """
+    try:
+        root = base.resolve()
+        target = (base / rel).resolve()
+    except (RuntimeError, OSError, ValueError):
+        # A resolution failure is a denial, not an exception escaping into the
+        # tool dispatcher.
+        return None
+    try:
+        # Python 3.13+ resolve() silently returns the path for a symlink loop;
+        # stat() is where the loop surfaces (ELOOP). A missing target (ENOENT)
+        # or a non-directory parent is fine here: writes may create the file.
+        os.stat(target)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None
+    except ValueError:
+        return None
+    if not target.is_relative_to(root):
+        return None
+    return target.relative_to(root).as_posix()
 
 
 def load_path_policy(cfg: dict) -> PathPolicy:

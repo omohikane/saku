@@ -60,6 +60,47 @@ SAKU comes with a built-in set of tools located in `saku/tools/`:
 | `SWITCH_PROFILE` | Switches the active LLM profile (local, openai, openrouter, anthropic). |
 | `WIKI` | Creates/updates knowledge-base notes in `wiki/`, adds `[[links]]`, and regenerates the index (`op="index"`). |
 
+## Path Policy (mutation tools)
+
+`WRITE_FILE`, `APPEND_FILE`, `MOVE_FILE` and `DELETE_FILE` normalize the path
+lexically first, then resolve it with `config.resolve_memory_path()`. The
+resolved path must stay inside the memory root, and the allow-list, the exact
+deny-list (`meta.md`, `state/STOP`, identity files, …) and the reserved
+built-in tool names are all evaluated on the **resolved** memory-relative path.
+
+How each tool then acts depends on what it does:
+
+- `WRITE_FILE` and `APPEND_FILE` write to the resolved target: a symlink to an
+  ordinary allowed file keeps working, as before.
+- `DELETE_FILE` and `MOVE_FILE` operate on the **lexical** path the model named.
+  Deleting or moving a symlink therefore removes or moves the link itself; the
+  file or directory it points at is left alone. Dangling links are deletable
+  and movable. The policy is still decided on the resolved target, so a link
+  aliasing `meta.md` or a reserved tool name is refused even though only the
+  link would be touched.
+
+This closes the existing-symlink bypass (#165): `study/x.md -> ../meta.md` now
+counts as `meta.md`, and `study/t.py -> ../tools/write_file.py` counts as a
+reserved tool name, so both are refused. The `APPEND_FILE` exception for
+`meta.md` applies only to the canonical path — an alias that reaches `meta.md`
+is refused instead of granting the append affordance through another name. A
+symlinked directory that is itself allowed but points outside the memory root
+is now denied; that is intended (the real target is out of scope).
+
+The check is best-effort, not a sandbox. `WRITE_FILE` and `APPEND_FILE`
+re-validate the same policy immediately before the write: resolution is
+repeated, a changed result is denied, and the deny/allow/reserved checks run
+again. That does not remove the race — a symlink swapped in between that last
+check and the write is still followed, because the tools and any same-uid
+writer share one account. `DELETE_FILE` and `MOVE_FILE` only unlink/rename the
+named entry, so a swap cannot make them destroy the target. Hard links cannot
+be detected by path resolution at all (a same-uid process can create one), so
+the policy cannot tell a hard link to `meta.md` from an ordinary file; that gap
+belongs to the sandbox work in #164. `READ_FILE` and `LIST_DIR` are still
+lexical and were not changed by #165.
+
+---
+
 ## MCP Tools (external servers)
 
 When MCP servers are configured (`[mcp.servers.*]` in `config.toml`) and the optional

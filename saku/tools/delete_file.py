@@ -1,8 +1,13 @@
-"""Delete a file within the memory root (restricted paths only, policy from config)."""
+"""Delete a file within the memory root (restricted paths only, policy from config).
+
+The policy runs on the *resolved* path (#165), so a symlink aliasing a denied
+file is refused. The unlink itself targets the *lexical* path, so deleting a
+link removes the link and never its target.
+"""
 
 from pathlib import Path
 
-from saku.config import get_path_policy, normalize_memory_path
+from saku.config import get_path_policy, normalize_memory_path, resolve_memory_path
 
 
 def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
@@ -11,9 +16,13 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
     if not path:
         return "[ERROR] path is empty"
 
-    rel = normalize_memory_path(path)
-    if rel is None:
+    lexical = normalize_memory_path(path)
+    if lexical is None:
         return f"[DENY] cannot delete: {path}"
+
+    rel = resolve_memory_path(base, lexical)
+    if rel is None:
+        return "[DENY] scope outside memory directory"
 
     if rel in policy.delete_denied_exact:
         return f"[DENY] cannot delete: {path}"
@@ -21,11 +30,12 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
     if not policy.is_delete_allowed(rel):
         return f"[DENY] cannot delete from: {path}"
 
-    target = (base / rel).resolve()
-    if not target.is_relative_to(base.resolve()):
-        return "[DENY] scope outside memory directory"
+    # Operate on the path the model named: unlinking a symlink removes the
+    # link, not what it points at. The policy above already judged the target.
+    target = base / lexical
+    exists = target.exists() or target.is_symlink()
 
-    if not target.exists():
+    if not exists:
         return f"[ERROR] not found: {path}"
 
     if target.is_dir():
