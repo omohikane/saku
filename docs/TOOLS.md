@@ -50,7 +50,7 @@ SAKU comes with a built-in set of tools located in `saku/tools/`:
 | `SEARCH_NOTES` | Performs a case-insensitive keyword search on markdown files inside the vault. |
 | `WEB_SEARCH` | Searches the web via DuckDuckGo Lite (no API key needed). Distinct domains are ranked first; `limit=` (1–10, default 5) caps the results. |
 | `FETCH_URL` | Fetches and returns the text content of a web page. The SSRF guard resolves the host and requires every address to be globally routable (loopback, private, link-local, reserved, multicast, unspecified and CGNAT are refused, including IPv4 embedded in IPv6 forms), rejects `localhost`/`*.localhost`/`*.local` and percent-encoded hostnames before lookup, and re-checks every redirect. Proxy environment variables are ignored so the check and the connection are both direct. A DNS-rebinding race between the check and the connect remains possible. |
-| `EXECUTE_CODE` | Runs Python code in the `study/` directory (5s timeout; on timeout its process group is killed). Not isolated: the child env is allow-listed (no `HTTP_PROXY`/`HTTPS_PROXY`, which can embed credentials), but a same-uid child can still read the daemon's `/proc` environment and files (#164). |
+| `EXECUTE_CODE` | Runs Python code in the `study/` directory (5s timeout; on timeout its process group is killed). When bubblewrap is available the child runs in a bwrap sandbox (own user/PID/network/IPC/UTS/cgroup namespaces, read-only `/usr` and `/etc`, writable `study/` only); otherwise the #159 environment allow-list is the fallback. See [EXECUTE_CODE sandbox](#execute_code-sandbox). |
 | `DELETE_FILE` | Deletes a file in allowed directories (blocks system files and `saku/tools/`). |
 | `MOVE_FILE` | Moves or renames a file within allowed directories. Refuses a built-in tool name as either source or destination. |
 | `RUN_TESTS` | Executes the SAKU test suite (`test_saku.py`) and returns results. |
@@ -98,6 +98,61 @@ be detected by path resolution at all (a same-uid process can create one), so
 the policy cannot tell a hard link to `meta.md` from an ordinary file; that gap
 belongs to the sandbox work in #164. `READ_FILE` and `LIST_DIR` are still
 lexical and were not changed by #165.
+
+---
+
+## EXECUTE_CODE sandbox
+
+`EXECUTE_CODE` runs model-provided Python under
+[bubblewrap](https://github.com/containers/bubblewrap) when the host supports it
+(`[tools] sandbox = "auto"`, the default). The child gets its own user, PID,
+network, IPC, UTS and cgroup namespaces, `--die-with-parent`,
+`--new-session`, and `--cap-drop ALL`.
+
+What is isolated:
+
+- **Environment**: `--clearenv` plus only `PATH=/usr/bin:/bin`, `HOME=<study>`,
+  `LANG`, `TMPDIR=/tmp` and `PYTHONPATH=<study>`. The daemon's variables are not
+  present, and bwrap itself runs with an empty environment.
+- **`/proc`**: the PID namespace hides the daemon, so
+  `/proc/<daemon-pid>/environ` cannot be opened.
+- **Network**: a new network namespace with no interfaces up; even
+  `127.0.0.1` connections fail.
+- **Filesystem**: `/usr`, `/lib`, `/lib64`, `/bin` and `/sbin` are read-only,
+  plus a narrow `/etc` allow-list: `ld.so.cache`, `ld.so.conf`,
+  `ld.so.conf.d`, `nsswitch.conf`, `passwd`, `group`, `hosts`, `resolv.conf`,
+  `ssl`, `ca-certificates` and `localtime`. All other `/etc` files, and any
+  allow-listed file that does not exist on the host, are simply absent inside.
+  The interpreter's `sys.prefix`, `sys.base_prefix` and real executable are
+  read-only, and `study/` is the only writable bind. `/tmp` is a fresh tmpfs.
+  The repository root and the memory root are **not** bound: `import saku`,
+  `config.toml`, `memory/` and `~/.ssh` are absent.
+
+What is not isolated:
+
+- The host kernel is shared (syscalls, side channels, kernel bugs).
+- Files explicitly bound above stay readable (`/usr`, the narrow `/etc` files,
+  the interpreter prefixes).
+- Hard links cannot be detected. A hard link to an outside file that already
+  exists inside `study/` still reaches that inode; the sandbox prevents
+  creating a new link to an unbound path, not using a pre-existing one.
+- Resource use is bounded by the same 5-second timeout, not by cgroups.
+
+The availability probe runs the real wrapper with `sys.executable -c
+"import encodings"` in a temporary study directory, so a broken interpreter or
+a `setsid`/`--new-session` conflict marks bwrap unavailable instead of letting
+the first real execution fail.
+
+Fallback behaviour: with `sandbox = "auto"` a host without a working bwrap
+keeps the #159 environment scrub and prints one warning per process:
+`[saku] EXECUTE_CODE: bwrap unavailable, running unsandboxed (#164)`.
+`sandbox = "bwrap"` fails closed with `[ERROR] sandbox unavailable ...` instead
+of running unsandboxed; `sandbox = "off"` restores the pre-#164 behaviour. If
+bwrap starts but its setup fails, the tool returns `[ERROR] sandbox failed:
+...` and does not retry without the sandbox. An unknown `[tools] sandbox` value
+warns once to stderr (naming the value and the allowed set) and falls back to
+`auto`; an invalid `SAKU_SANDBOX` override also warns and is ignored, so a safe
+configured mode stays in effect.
 
 ---
 

@@ -6,9 +6,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-# The child gets a minimal environment: only what a normal Python script needs.
-# This narrows accidental exposure but is not a secret boundary: a same-uid
-# child can still read /proc/<ppid>/environ and the daemon's files (#164).
+from saku import sandbox
+from saku.config import get_sandbox_mode
+
+# The fallback child (no bwrap) gets a minimal environment: only what a normal
+# Python script needs. This narrows accidental exposure but is not a secret
+# boundary: a same-uid child can still read /proc/<ppid>/environ and the
+# daemon's files. The bwrap path in saku/sandbox.py is the actual boundary
+# (#164).
 _ENV_ALLOWLIST = (
     "PATH",
     "HOME",
@@ -30,6 +35,19 @@ _ENV_ALLOWLIST_PREFIXES = ("LC_",)
 _SECRET_NAME = re.compile(r"_API_KEY$|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
 
 _REAP_TIMEOUT = 1.0
+_warned_fallback = False
+
+
+def _warn_unsandboxed() -> None:
+    """Tell the operator once when auto silently degrades to the fallback."""
+    global _warned_fallback
+    if _warned_fallback:
+        return
+    _warned_fallback = True
+    print(
+        "[saku] EXECUTE_CODE: bwrap unavailable, running unsandboxed (#164)",
+        file=sys.stderr,
+    )
 
 
 def _child_env(study_dir: Path) -> dict[str, str]:
@@ -104,6 +122,23 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
     temp_file_path: Path | None = None
     proc: subprocess.Popen | None = None
     try:
+        # Resolve the sandbox inside the try: a config error is a tool result,
+        # not an exception escaping into the dispatcher. ``auto`` keeps the
+        # #159 scrub when bwrap is unusable; ``bwrap`` must not fall back.
+        mode = get_sandbox_mode()
+        available = sandbox.is_available() if mode != "off" else False
+        if mode == "bwrap" and not available:
+            return (
+                "[ERROR] sandbox unavailable: bwrap is not installed or cannot "
+                "create a namespace on this host (set [tools] sandbox = \"auto\" "
+                "or \"off\" to allow unsandboxed execution)."
+            )
+        use_sandbox = mode == "bwrap" or (mode == "auto" and available)
+        if mode == "auto" and not use_sandbox:
+            _warn_unsandboxed()
+        if use_sandbox and not os.access(sys.executable, os.X_OK):
+            return f"[ERROR] sandbox unavailable: interpreter is not executable: {sys.executable}"
+
         # Write code to a temporary python file inside _saku/study/ to keep execution local
         # We use a temp file prefix to avoid collision
         with tempfile.NamedTemporaryFile(
@@ -117,13 +152,26 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
             temp_file_path = Path(f.name)
             f.write(code_content)
 
+        if use_sandbox:
+            try:
+                argv = sandbox.wrap_command(
+                    [sys.executable, str(temp_file_path)], study_dir
+                )
+            except sandbox.SandboxUnavailable as exc:
+                return f"[ERROR] sandbox unavailable: {exc}"
+            # bwrap gets an empty environment of its own; the child environment
+            # is set inside the sandbox with --setenv. This keeps even
+            # /proc/1/environ (bwrap itself) empty.
+            env: dict[str, str] = {}
+        else:
+            argv = [sys.executable, str(temp_file_path)]
+            env = _child_env(study_dir)
+
         # Run script with a timeout to prevent infinite loops
         # cwd is set to study_dir so files created by SAKU's script stay there
-        env = _child_env(study_dir)
-
         print(f"[*] Running SAKU script: {temp_file_path.name}")
         proc = subprocess.Popen(
-            [sys.executable, str(temp_file_path)],
+            argv,
             cwd=study_dir,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -142,6 +190,15 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
         stdout = stdout_raw.strip()
         stderr = stderr_raw.strip()
         exit_code = proc.returncode
+
+        # A failed bwrap setup (namespace, bind) is not a child failure. Report
+        # it as such and never retry unsandboxed.
+        if use_sandbox and sandbox.is_sandbox_error(exit_code, stdout_raw, stderr_raw):
+            detail = next(
+                (line for line in stderr_raw.splitlines() if line.startswith("bwrap: ")),
+                stderr_raw.strip(),
+            )
+            return f"[ERROR] sandbox failed: {detail}"
 
         output = []
         if stdout:

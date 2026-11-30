@@ -33,9 +33,12 @@ What the switch deliberately does NOT stop:
   is one bounded turn, never a whole run.
 
 Honest limit: this is an operational stop, not a security boundary.
-``EXECUTE_CODE`` runs unsandboxed Python (sandboxing is #78's scope),
-so a deliberately adversarial model could remove the flag through code
-execution; in normal operation no tool path reaches it.
+``EXECUTE_CODE`` runs model-provided Python in a bubblewrap sandbox when bwrap
+is available (#164), and its filesystem view excludes the flag's default
+location, but the sandbox shares the host kernel and explicitly bound paths.
+With ``[tools] sandbox = "off"`` or on a host where the fallback runs, a
+deliberately adversarial model could remove the flag through code execution;
+in normal operation no tool path reaches it.
 
 Engage / release append one line each to ``killswitch.log`` beside the
 flag file, and the daemon logs every transition it observes, so the

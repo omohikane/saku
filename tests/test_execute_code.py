@@ -4,9 +4,11 @@
 The tool used to hand the parent's environment to model-provided code, so any
 ``OPENAI_API_KEY`` in the service environment was readable there, and a timeout
 killed only the direct child, leaving grandchildren running. The environment
-allow-list narrows accidental exposure only; same-uid boundaries are #164.
+allow-list is now the fallback; the bwrap boundary is #164 (see
+``test_execute_code_sandbox.py``).
 """
 
+import contextlib
 import os
 import signal
 import sys
@@ -20,6 +22,18 @@ _REPO_ROOT = CODE_ROOT.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+# Never read the live config.toml `[tools] sandbox` from a plain-script run.
+# A nonexistent override path makes load_config() return an empty config.
+os.environ.setdefault(
+    "SAKU_CONFIG",
+    str(
+        Path(tempfile.gettempdir())
+        / f"saku-test-config-{os.getpid()}-{time.time_ns()}.toml"
+    ),
+)
+
+from saku import sandbox
+from saku.config import get_sandbox_mode
 from saku.tools import execute_code
 
 
@@ -43,20 +57,56 @@ def _restore_env(previous: dict[str, str | None]) -> None:
             os.environ[name] = value
 
 
-def _pid_running(pid: int) -> bool:
-    """True while the PID is a live (non-zombie) process."""
+@contextlib.contextmanager
+def _sandbox_mode(mode: str):
+    """Force a sandbox mode for one test (the getter reads the env live)."""
+    previous = os.environ.get("SAKU_SANDBOX")
+    os.environ["SAKU_SANDBOX"] = mode
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        state = stat.rsplit(")", 1)[1].split()[0]
-        return state != "Z"
-    except (FileNotFoundError, IndexError):
-        return True
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("SAKU_SANDBOX", None)
+        else:
+            os.environ["SAKU_SANDBOX"] = previous
+
+
+def _sandbox_active() -> bool:
+    return get_sandbox_mode() != "off" and sandbox.is_available()
+
+
+def _marker() -> str:
+    return f"saku-execute-code-test-{os.getpid()}-{time.time_ns()}"
+
+
+def _pids_with_marker(marker: str) -> list[int]:
+    """Host PIDs whose command line contains ``marker``.
+
+    Inside bwrap the child has a namespace-local PID, so the PID written to a
+    file is not a host PID. A unique marker in the grandchild's ``-c`` argument
+    can be found from the host side in both modes.
+    """
+    needle = marker.encode()
+    found: list[int] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            cmdline = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if needle in cmdline:
+            found.append(int(entry.name))
+    return found
+
+
+def _wait_for_marker_gone(marker: str, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _pids_with_marker(marker):
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def test_secrets_are_not_passed_to_the_child():
@@ -102,14 +152,17 @@ def test_secret_named_allowlisted_var_is_dropped():
         sentinel = "lc-password-sentinel-159"
         previous = _set_env({"LC_PASSWORD": sentinel, "LC_ALL": "C"})
         try:
-            out = execute_code.run(
-                root,
-                body=(
-                    "import os\n"
-                    "print('LC_PASSWORD=' + os.environ.get('LC_PASSWORD', '<unset>'))\n"
-                    "print('LC_ALL=' + os.environ.get('LC_ALL', '<unset>'))\n"
-                ),
-            )
+            # The sandbox deliberately passes only PATH/HOME/LANG/TMPDIR/
+            # PYTHONPATH, so LC_* is a fallback-path test.
+            with _sandbox_mode("off"):
+                out = execute_code.run(
+                    root,
+                    body=(
+                        "import os\n"
+                        "print('LC_PASSWORD=' + os.environ.get('LC_PASSWORD', '<unset>'))\n"
+                        "print('LC_ALL=' + os.environ.get('LC_ALL', '<unset>'))\n"
+                    ),
+                )
         finally:
             _restore_env(previous)
 
@@ -119,29 +172,26 @@ def test_secret_named_allowlisted_var_is_dropped():
 
 
 def test_timeout_kills_the_process_group():
+    marker = _marker()
     with tempfile.TemporaryDirectory() as tmp:
         root = _root(tmp)
-        out = execute_code.run(
-            root,
-            body=(
-                "import pathlib, subprocess, sys, time\n"
-                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-                "pathlib.Path('grandchild.pid').write_text(str(child.pid))\n"
-                "time.sleep(60)\n"
-            ),
-        )
-        assert "[ERROR] Execution timed out" in out, out
-
-        pid_file = root / "study" / "grandchild.pid"
-        assert pid_file.is_file(), out
-        pid = int(pid_file.read_text(encoding="utf-8").strip())
         try:
-            deadline = time.monotonic() + 5.0
-            while _pid_running(pid) and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert not _pid_running(pid), f"grandchild {pid} survived the timeout"
+            out = execute_code.run(
+                root,
+                body=(
+                    "import pathlib, subprocess, sys, time\n"
+                    "child = subprocess.Popen([sys.executable, '-c', "
+                    f"'import time; time.sleep(60)  # {marker}'])\n"
+                    "pathlib.Path('grandchild.pid').write_text(str(child.pid))\n"
+                    "time.sleep(60)\n"
+                ),
+            )
+            assert "[ERROR] Execution timed out" in out, out
+
+            assert (root / "study" / "grandchild.pid").is_file(), out
+            assert _wait_for_marker_gone(marker), "the timed-out grandchild survived"
         finally:
-            if _pid_running(pid):
+            for pid in _pids_with_marker(marker):
                 try:
                     os.kill(pid, signal.SIGKILL)
                 except ProcessLookupError:
@@ -154,9 +204,10 @@ def test_timeout_does_not_hang_on_an_escaped_pipe_holder():
         print("    -> SKIP: os.setsid is unavailable")
         return
 
+    sandboxed = _sandbox_active()
+    marker = _marker()
     with tempfile.TemporaryDirectory() as tmp:
         root = _root(tmp)
-        escaped_pid: int | None = None
         try:
             started = time.monotonic()
             out = execute_code.run(
@@ -164,7 +215,8 @@ def test_timeout_does_not_hang_on_an_escaped_pipe_holder():
                 body=(
                     "import pathlib, subprocess, sys, time\n"
                     "child = subprocess.Popen(\n"
-                    "    [sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+                    "    [sys.executable, '-c', "
+                    f"'import time; time.sleep(60)  # {marker}'],\n"
                     "    start_new_session=True,\n"
                     ")\n"
                     "pathlib.Path('escaped.pid').write_text(str(child.pid))\n"
@@ -176,15 +228,24 @@ def test_timeout_does_not_hang_on_an_escaped_pipe_holder():
 
             assert "[ERROR] Execution timed out" in out, out
             assert elapsed < 15.0, f"run() took {elapsed:.1f}s with an escaped pipe-holder"
+            assert (root / "study" / "escaped.pid").is_file(), out
 
-            pid_file = root / "study" / "escaped.pid"
-            assert pid_file.is_file(), out
-            escaped_pid = int(pid_file.read_text(encoding="utf-8").strip())
-            assert _pid_running(escaped_pid), "the test grandchild did not escape the group"
+            if sandboxed:
+                # bwrap is PID 1 in its namespace: when the group is killed,
+                # the whole namespace dies, including a setsid grandchild.
+                assert _wait_for_marker_gone(marker), (
+                    "the sandboxed escaped grandchild survived"
+                )
+            else:
+                # The fallback path cannot kill a process that left the group;
+                # the point of this test is that _reap still returns promptly.
+                assert _pids_with_marker(marker), (
+                    "the test grandchild did not escape the group"
+                )
         finally:
-            if escaped_pid is not None and _pid_running(escaped_pid):
+            for pid in _pids_with_marker(marker):
                 try:
-                    os.kill(escaped_pid, signal.SIGKILL)
+                    os.kill(pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
 

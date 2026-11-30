@@ -8,6 +8,7 @@ import errno
 import os
 import posixpath
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -426,6 +427,67 @@ def get_path_policy() -> PathPolicy:
         cfg, _ = load_config()
         _policy_cache = load_path_policy(cfg)
     return _policy_cache
+
+
+# ── Tools Config (EXECUTE_CODE sandbox, #164) ───────────
+# ``auto`` uses bwrap when it works and the #159 environment scrub otherwise.
+# ``bwrap`` requires the sandbox (EXECUTE_CODE fails closed when it is
+# unavailable), while ``off`` keeps the pre-#164 behaviour. The environment
+# override is read on every call so tests can force a mode without reloading.
+TOOLS_SANDBOX_MODES = ("auto", "bwrap", "off")
+
+
+@dataclass
+class ToolsConfig:
+    sandbox: str = "auto"
+
+
+_warned_sandbox_values: set[tuple[str, str]] = set()
+
+
+def _warn_invalid_sandbox(source: str, value: str, fallback: str) -> None:
+    """Warn once per invalid value/source without failing open silently."""
+    key = (source, value)
+    if key in _warned_sandbox_values:
+        return
+    _warned_sandbox_values.add(key)
+    allowed = ", ".join(TOOLS_SANDBOX_MODES)
+    print(
+        f"[saku] {source} = {value!r} is invalid; {fallback} "
+        f"(allowed: {allowed})",
+        file=sys.stderr,
+    )
+
+
+def load_tools_config(cfg: dict) -> ToolsConfig:
+    t = cfg.get("tools", {}) or {}
+    value = str(t.get("sandbox", "auto")).strip().lower()
+    if value not in TOOLS_SANDBOX_MODES:
+        _warn_invalid_sandbox('[tools] sandbox', value, 'using "auto"')
+        value = "auto"
+    return ToolsConfig(sandbox=value)
+
+
+_tools_cache: "ToolsConfig | None" = None
+
+
+def get_tools_config() -> ToolsConfig:
+    """Return the cached [tools] config."""
+    global _tools_cache
+    if _tools_cache is None:
+        cfg, _ = load_config()
+        _tools_cache = load_tools_config(cfg)
+    return _tools_cache
+
+
+def get_sandbox_mode() -> str:
+    """Resolve the EXECUTE_CODE sandbox mode (env override wins)."""
+    override = os.environ.get("SAKU_SANDBOX", "").strip().lower()
+    if override in TOOLS_SANDBOX_MODES:
+        return override
+    if override:
+        _warn_invalid_sandbox("SAKU_SANDBOX", override, "ignoring the override")
+    return get_tools_config().sandbox
 
 
 # ── Context Config (used in Phase B) ────────────────────

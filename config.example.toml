@@ -104,6 +104,21 @@ root = "memory"
 
 # メモリ構造の初期化: `saku setup [path]` を実行するとこのrootに標準構造を作ります。
 
+# [tools] - ツール実行の隔離（#164）
+# EXECUTE_CODE の子プロセスを Linux の bubblewrap (bwrap) でサンドボックス化する。
+#   auto  : bwrap が使えれば使い、無ければ #159 の環境変数スクラブへフォールバック（既定）
+#           （フォールバック時は stderr に一度だけ警告を出す）
+#   bwrap : bwrap 必須。使えない場合 EXECUTE_CODE は実行せず [ERROR] を返す
+#   off   : 従来の挙動（同じ uid・同じファイルシステム）
+# この3値以外を書いた場合は stderr に一度だけ警告し、auto として扱う。
+# 環境変数 SAKU_SANDBOX で一時的に上書きすることもできる（テスト用）。
+# 不正な SAKU_SANDBOX は警告して無視され、この設定が使われる。
+# サンドボックスは /usr などに加え、/etc の限られたファイル
+# （ld.so.cache, ld.so.conf(.d), nsswitch.conf, passwd, group, hosts,
+# resolv.conf, ssl, ca-certificates, localtime）だけを読み取り専用で見せる。
+[tools]
+sandbox = "auto"
+
 # [paths] - 朔が読み書きできる場所の許可リスト（メモリルート基準の相対パス）
 # 省略時は下記の既定値が使われます。ツールの強制とシステムプロンプトの両方に
 # この設定が単一の情報源として使われます。

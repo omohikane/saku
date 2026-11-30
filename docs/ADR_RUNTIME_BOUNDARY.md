@@ -49,10 +49,13 @@ that would need its own backup story.
 
 ## What this does NOT answer
 
-1. **`EXECUTE_CODE` is still same-privilege.** It runs as the service user inside
-   `study/`, so it can read and write everything `ReadWritePaths` allows and can
-   reach the network. A container or `bubblewrap` wrapper is still the right next
-   step if untrusted code is expected.
+1. **`EXECUTE_CODE` is contained but not fully isolated.** It now runs under
+   `bubblewrap` when available (`[tools] sandbox = "auto"`, #164): its own
+   user/PID/network/IPC/UTS/cgroup namespaces, a read-only system view, and a
+   writable `study/` only. The host kernel, hard links and explicitly bound
+   paths (`/usr`, a narrow `/etc` allow-list, the interpreter prefixes) remain
+   shared. On a host without a working bwrap, `auto` falls back to the #159
+   environment scrub; `bwrap` fails closed.
 2. **No egress policy.** A shell-capable agent needs a defined network boundary;
    `[ops]` (auto-allowed vs approval-required actions) is still only a config
    sketch.
@@ -71,7 +74,7 @@ that would need its own backup story.
 
 ## Follow-up work
 
-- Wrap `EXECUTE_CODE` in `bwrap`/`systemd-run --scope` with `MemoryMax` and no
-  network, or run it in a disposable container.
+- Add cgroup resource limits (`MemoryMax`, `CPUQuota`) around the bwrap
+  sandbox, or run it in a disposable container.
 - Implement `[ops]` so destructive actions are routed to the approval boundary.
 - Add execution logging to a Phase E incident log.
