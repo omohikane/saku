@@ -7,10 +7,20 @@ ignored whitespace around ``=`` (``path = "x"`` did not match at all). Models
 quote their arguments with shell-like syntax, so the parser uses ``shlex`` with
 ``posix=True``: quoting and backslash escapes behave as they do in a shell.
 
-Parsing is deliberately tolerant in one direction: a bare token without ``=``
-is ignored instead of failing the whole call. A *malformed* string (an
-unbalanced quote) raises ``ValueError`` so the caller can refuse to run the tool
-with half-parsed arguments.
+Quoting rules (also in ``docs/TOOLS.md``):
+
+- a value containing spaces or ``"`` must be quoted (``path="a b.md"``,
+  ``path="a\\"b.md"``);
+- inside double quotes a backslash escapes the next character, so
+  ``pattern="\\\\d+"`` passes the literal ``\\d+``;
+- an unquoted apostrophe starts a single-quoted section and normally leaves the
+  string unbalanced, which is an error.
+
+A bare token before the first key is still ignored for legacy tolerance. After
+at least one key has been parsed it is an error: ``path=my notes.md`` is split by
+shlex into ``path=my`` plus ``notes.md``, and running the tool with the
+truncated ``my`` is worse than refusing the call. An empty key (``=value``) is
+always refused.
 """
 
 from __future__ import annotations
@@ -22,17 +32,25 @@ def parse_tool_args(args_str: str) -> dict[str, str]:
     """Parse ``key="value"`` pairs from a tool call's argument string.
 
     Each whitespace-separated token is split on its *first* ``=``, so a value
-    may contain ``=`` (query strings, base64, ...). Tokens without ``=`` are
-    ignored, preserving the old lenient behaviour.
+    may contain ``=`` (query strings, base64, ...). A token without ``=`` is
+    ignored before the first key (legacy tolerance); after a key it raises
+    ``ValueError`` because it means an unquoted multi-word value was split.
 
-    Raises ``ValueError`` when ``shlex`` reports an unbalanced quote (or another
-    lexical error), rather than returning a partially parsed mapping.
+    Raises ``ValueError`` for an empty key, a stray token after an argument, or
+    an unbalanced quote, rather than returning a partially parsed mapping.
     """
     tokens = shlex.split(args_str or "", posix=True)
     args: dict[str, str] = {}
     for token in tokens:
         key, sep, value = token.partition("=")
-        if not sep or not key:
+        if not sep:
+            if args:
+                raise ValueError(
+                    f"unexpected token {token!r} after an argument; "
+                    "quote values that contain spaces"
+                )
             continue
+        if not key:
+            raise ValueError(f"argument {token!r} has no name")
         args[key] = value
     return args

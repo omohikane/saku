@@ -20,6 +20,22 @@ What is the latest version of llama.cpp?
 [[END]]
 ```
 
+### Argument quoting
+
+Arguments are parsed with shell-style quoting (`shlex`, POSIX rules):
+
+- Values containing spaces or `"` must be quoted: `path="my notes.md"`,
+  `path="a\"b.md"`.
+- Inside double quotes a backslash escapes the next character. To pass a
+  literal backslash-d, write two backslashes: `pattern="\\d+"` yields `\d+`.
+- Unquoted apostrophes start a single-quoted section and normally leave the
+  string unbalanced, so `path=don't.md` is an error.
+- An unquoted multi-word value is split into several tokens. Before the first
+  key a bare token is ignored for legacy tolerance, but after an argument it is
+  refused: `path=my notes.md` is an error instead of silently running with
+  `path=my`.
+- An empty key such as `=value` is refused.
+
 ---
 
 ## Tool Hierarchy

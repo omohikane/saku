@@ -37,9 +37,47 @@ def test_value_with_spaces_keeps_the_space():
     assert args == {"path": "a b.md"}, args
 
 
-def test_token_without_equals_is_ignored():
+def test_bare_token_before_the_first_key_is_still_ignored():
     args = parse_tool_args('foo path="x.md"')
     assert args == {"path": "x.md"}, args
+
+
+def test_unquoted_multi_word_value_is_refused():
+    """``path=my notes.md`` must not run with the truncated ``my``."""
+    try:
+        parse_tool_args("path=my notes.md")
+    except ValueError as e:
+        assert "quote values" in str(e), e
+    else:
+        raise AssertionError("unquoted multi-word value did not raise ValueError")
+
+
+def test_empty_key_is_refused():
+    try:
+        parse_tool_args("=value")
+    except ValueError as e:
+        assert "no name" in str(e), e
+    else:
+        raise AssertionError("empty key did not raise ValueError")
+
+
+def test_escaped_backslash_yields_one_backslash():
+    args = parse_tool_args(r'path="a\\b"')
+    assert args == {"path": "a\\b"}, args
+
+
+def test_literal_backslash_d_survives_for_a_regex():
+    args = parse_tool_args(r'pattern="\\d+"')
+    assert args == {"pattern": r"\d+"}, args
+
+
+def test_unquoted_apostrophe_is_refused():
+    try:
+        parse_tool_args("path=don't.md")
+    except ValueError as e:
+        assert "quotation" in str(e).lower(), e
+    else:
+        raise AssertionError("unquoted apostrophe did not raise ValueError")
 
 
 def test_unbalanced_quote_raises():
