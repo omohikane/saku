@@ -16,6 +16,7 @@ talk identity. See ``saku/talk.py`` for the conversation discipline.
 
 import hmac
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -27,6 +28,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from saku import auth
 from saku import core as agent
 from saku import talk as talk_mod
 
@@ -271,8 +273,35 @@ def _dual_stack_socket(host: str, port: int):
     return sock
 
 
+def validate_bind(host: str, token: str, allow_insecure: bool | None = None) -> str:
+    """Return a refusal message when an unauthenticated bind would leak tools.
+
+    The memory tools include writes and code execution, so reachability must
+    not equal authority: a non-loopback bind without ``[mcp.server] token`` is
+    refused unless ``SAKU_MCP_ALLOW_INSECURE=1`` is set explicitly (mirroring
+    the Web UI's ``SAKU_UI_ALLOW_INSECURE``). Loopback keeps the token-free
+    development path.
+    """
+    if token or auth.is_loopback(host):
+        return ""
+    if allow_insecure is None:
+        allow_insecure = os.environ.get("SAKU_MCP_ALLOW_INSECURE") == "1"
+    if allow_insecure:
+        return ""
+    return (
+        f"[!] refusing to serve MCP tools without a token on {host}.\n"
+        "    Set [mcp.server] token, or re-run with SAKU_MCP_ALLOW_INSECURE=1\n"
+        "    if a trusted proxy already authenticates every client."
+    )
+
+
 def serve(host: str = "127.0.0.1", port: int = 8765, token: str = "", talk_engine=None) -> None:
     """Serve the MCP server (blocking)."""
+    problem = validate_bind(host, token)
+    if problem:
+        print(problem, file=sys.stderr)
+        raise SystemExit(2)
+
     import uvicorn
 
     server = build_server(talk_engine, server_token=token)
