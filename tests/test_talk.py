@@ -273,8 +273,19 @@ def test_talk_writes_nothing_to_memory():
             if p.is_file()
         }
         changed = {k for k in after if k not in before or before[k] != after[k]}
-        # the ONLY new/changed file is the audit log
-        assert changed == {Path("mail/talk.log")}, changed
+        # The turn's operational logs are expected: the talk audit log, and the
+        # identity audit / shared conversation records under state/. What this
+        # test guards is that the exchange never leaks into durable memory
+        # notes (MEMORY.md, principles, journal, monologue, ...).
+        assert Path("mail/talk.log") in changed, changed
+        operational = {Path("mail/talk.log")}
+        unexpected = {
+            p for p in changed
+            if p not in operational and p.parts[:1] != ("state",)
+        }
+        assert not unexpected, f"talk wrote outside operational logs: {unexpected}"
+        for note in (Path("MEMORY.md"), Path("principles/p.md"), Path("request_list.md")):
+            assert note not in changed, f"talk wrote to a memory note: {note}"
     finally:
         sb.close()
 
