@@ -65,9 +65,11 @@ _CLAIM_VERB_RE = re.compile(
     r"|(?:記録|作成|更新|保存|追記|修正)\s*[。.]?$"
 )
 
-# A git object name: 7-40 hex chars with at least one a-f letter, so plain
-# numbers (dates, counts) are not mistaken for commit hashes.
-_COMMIT_REF_RE = re.compile(r"\b(?=[0-9a-f]{7,40}\b)[0-9a-f]*[a-f][0-9a-f]*\b")
+# A git object name: 7-40 hex chars. The earlier "must contain a-f" rule
+# missed real all-digit hashes (#175: CI produced 9391711); plain numbers
+# stay safe because claimed_commits() only scans lines with completion /
+# commit context.
+_COMMIT_REF_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 
 # English words that make a hash on the same line a commit claim
 # ("committed as abc1234", "fixed in abc1234").
@@ -139,7 +141,9 @@ def claimed_commits(text: str) -> list[tuple[str, str]]:
     """Return ``(ref, line)`` for commit claims in ``text``, in order.
 
     A commit claim is a line that carries a completion verb (or the word
-    commit / コミット) together with a hash-like token.
+    commit / コミット) together with a hash-like token. All-digit tokens
+    additionally require the commit word, since they are indistinguishable
+    from dates and counts (#175).
     """
     found: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -147,13 +151,16 @@ def claimed_commits(text: str) -> list[tuple[str, str]]:
         line = raw.strip()
         if not line:
             continue
-        if not (
-            _CLAIM_VERB_RE.search(line)
-            or any(w in line for w in _COMMIT_CONTEXT_WORDS)
-        ):
+        has_commit_word = any(w in line for w in _COMMIT_CONTEXT_WORDS)
+        if not (_CLAIM_VERB_RE.search(line) or has_commit_word):
             continue
         for match in _COMMIT_REF_RE.finditer(line):
             ref = match.group(0)
+            # An all-digit token can be a plain number, so it must be
+            # explicitly called a commit; alphanumeric hashes keep the
+            # broader completion-verb gate (#175).
+            if ref.isdigit() and not has_commit_word:
+                continue
             if ref not in seen:
                 seen.add(ref)
                 found.append((ref, line))

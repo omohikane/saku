@@ -64,11 +64,32 @@ def test_commit_claims_are_detected():
     assert [ref for ref, _ in found] == ["fd5712b"]
 
 
+def test_all_digit_commit_claims_are_detected():
+    # #175: CI produced the all-digit hash 9391711, which the old
+    # "at least one a-f letter" rule never extracted.
+    text = "修正をコミット 9391711 に反映しました。\n"
+    found = selfcheck.claimed_commits(text)
+    assert [ref for ref, _ in found] == ["9391711"]
+    claims = selfcheck.extract_claims("", text)
+    assert [(c.kind, c.evidence) for c in claims] == [
+        (selfcheck.KIND_COMMIT, "9391711")
+    ]
+
+
 def test_commit_claims_need_a_claim_context():
     # A bare hash mention with no completion/commit context is not a claim.
     assert selfcheck.claimed_commits("参考: ハッシュ a1dca8f の件。\n") == []
-    # A pure-number token is not a hash even next to a claim verb.
+    # An all-digit token needs commit-specific context: a generic completion
+    # verb alone leaves 7+ digit numbers looking like dates / counts (#175).
     assert selfcheck.claimed_commits("20261119 件を送信しました。\n") == []
+    assert selfcheck.claimed_commits("注文番号 1234567 を確認した。\n") == []
+
+
+def test_alphanumeric_commit_hash_still_needs_only_a_completion_verb():
+    # A token with hex letters cannot be a plain number, so a generic
+    # completion verb is enough and no commit word is required (#175).
+    found = selfcheck.claimed_commits("修正を a1b2c3d に反映しました。\n")
+    assert [ref for ref, _ in found] == ["a1b2c3d"]
 
 
 def test_bare_and_write_claim_extraction():
