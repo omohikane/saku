@@ -98,6 +98,25 @@ def allowed_roots(memory_root: Path, cfg: dict | None = None) -> list[Path]:
     return out
 
 
+def is_vault_read_path(raw: str, cfg: dict | None = None) -> bool:
+    """Whether ``raw`` lexically names a path under a configured ``vault_read`` root.
+
+    READ_FILE/LIST_DIR use this to distinguish "not a vault path" from "a vault
+    path that could not be resolved safely" (for example a symlink escaping the
+    vault). The latter must be denied instead of falling through to a memory-root
+    lookup (#167).
+    """
+    rel = _clean(raw)
+    if rel is None:
+        return False
+    acfg = load_access_config(cfg if cfg is not None else cached_cfg())
+    for raw_entry in acfg.vault_read:
+        entry = _clean(raw_entry)
+        if entry and (rel == entry or rel.startswith(entry + "/")):
+            return True
+    return False
+
+
 def resolve_vault_path(
     memory_root: Path, raw: str, cfg: dict | None = None
 ) -> Path | None:
