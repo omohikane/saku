@@ -20,6 +20,8 @@ untouched: nothing here grants a write.
 
 from __future__ import annotations
 
+import errno
+import os
 import posixpath
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -85,6 +87,28 @@ def _clean(raw: str) -> str | None:
     return rel
 
 
+def _resolve_checked(path: Path) -> Path | None:
+    """Resolve ``path``, returning None when resolution itself cannot be trusted.
+
+    A NUL byte raises ``ValueError`` from ``resolve()``; a symlink loop raises
+    ``RuntimeError`` (or surfaces as ``ELOOP`` from ``stat()`` on Python 3.13+,
+    where ``resolve()`` returns the loop path). Both are denials, not
+    tracebacks that reach the tool dispatcher (#167 follow-up).
+    """
+    try:
+        resolved = path.resolve()
+    except (RuntimeError, OSError, ValueError):
+        return None
+    try:
+        os.stat(resolved)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None
+    except ValueError:
+        return None
+    return resolved
+
+
 def allowed_roots(memory_root: Path, cfg: dict | None = None) -> list[Path]:
     """Resolved directories that reads may reach (empty when not configured)."""
     acfg = load_access_config(cfg if cfg is not None else cached_cfg())
@@ -94,8 +118,29 @@ def allowed_roots(memory_root: Path, cfg: dict | None = None) -> list[Path]:
         rel = _clean(entry)
         if rel is None:
             continue
-        out.append((root / rel).resolve())
+        resolved = _resolve_checked(root / rel)
+        if resolved is not None:
+            out.append(resolved)
     return out
+
+
+def is_vault_read_path(raw: str, cfg: dict | None = None) -> bool:
+    """Whether ``raw`` lexically names a path under a configured ``vault_read`` root.
+
+    READ_FILE/LIST_DIR use this to distinguish "not a vault path" from "a vault
+    path that could not be resolved safely" (for example a symlink escaping the
+    vault). The latter must be denied instead of falling through to a memory-root
+    lookup (#167).
+    """
+    rel = _clean(raw)
+    if rel is None:
+        return False
+    acfg = load_access_config(cfg if cfg is not None else cached_cfg())
+    for raw_entry in acfg.vault_read:
+        entry = _clean(raw_entry)
+        if entry and (rel == entry or rel.startswith(entry + "/")):
+            return True
+    return False
 
 
 def resolve_vault_path(
@@ -121,7 +166,9 @@ def resolve_vault_path(
         return None
     if any(part.startswith(".") for part in rel.split("/")):
         return None
-    candidate = (root / rel).resolve()
+    candidate = _resolve_checked(root / rel)
+    if candidate is None:
+        return None
     try:
         candidate.relative_to(root)
     except ValueError:

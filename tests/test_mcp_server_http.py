@@ -110,6 +110,49 @@ def test_auth_required():
         _stop(srv)
 
 
+def test_validate_bind_fails_closed_without_token():
+    """#168: a reachable unauthenticated server exposes write/execute tools."""
+    for host in ("0.0.0.0", "::", "192.168.1.10", "example.com"):
+        # Explicitly bypass the environment opt-out: a developer's
+        # SAKU_MCP_ALLOW_INSECURE must not change this test's result.
+        assert mcp_server.validate_bind(host, "", allow_insecure=False), host
+    for host in ("127.0.0.1", "::1", "localhost"):
+        assert mcp_server.validate_bind(host, "", allow_insecure=False) == "", host
+    assert mcp_server.validate_bind("0.0.0.0", TOKEN, allow_insecure=False) == ""
+
+
+def test_validate_bind_env_opt_out():
+    """SAKU_MCP_ALLOW_INSECURE=1 is the explicit escape hatch."""
+    import os
+
+    original = os.environ.get("SAKU_MCP_ALLOW_INSECURE")
+    os.environ["SAKU_MCP_ALLOW_INSECURE"] = "1"
+    try:
+        assert mcp_server.validate_bind("0.0.0.0", "") == ""
+    finally:
+        if original is None:
+            os.environ.pop("SAKU_MCP_ALLOW_INSECURE", None)
+        else:
+            os.environ["SAKU_MCP_ALLOW_INSECURE"] = original
+
+
+def test_serve_refuses_non_loopback_without_token():
+    """The refusal is wired into serve(), before any socket is bound."""
+    import os
+
+    original = os.environ.pop("SAKU_MCP_ALLOW_INSECURE", None)
+    try:
+        try:
+            mcp_server.serve("0.0.0.0", 1, "")
+        except SystemExit as e:
+            assert e.code not in (0, None), e.code
+        else:
+            raise AssertionError("expected a non-loopback token-free bind to be refused")
+    finally:
+        if original is not None:
+            os.environ["SAKU_MCP_ALLOW_INSECURE"] = original
+
+
 def test_dual_stack_socket_accepts_both_families():
     import socket
 

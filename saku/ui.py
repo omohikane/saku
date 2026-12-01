@@ -58,6 +58,16 @@ def _auth_state() -> tuple[str, str]:
         _AUTH["mode"], _AUTH["token"] = mode, token
     return str(_AUTH["mode"]), str(_AUTH["token"] or "")
 
+# DoS guards (#169). The UI can be bound beyond loopback, so a request body and
+# the in-process session map are both bounded rather than trusted.
+MAX_REQUEST_BYTES = 1024 * 1024  # 1 MiB
+MAX_CLIENT_ID_CHARS = 128
+MAX_SESSIONS = 32
+MAX_SESSION_LOCKS = MAX_SESSIONS * 2
+# A stalled request must not pin a handler thread forever. BaseHTTPRequestHandler
+# applies this to the connection in setup() (headers and body alike).
+REQUEST_TIMEOUT = 15  # seconds
+
 # Session history (client_id -> messages). The system prompt is index 0.
 _sessions: dict[str, list[dict]] = {}
 _sessions_lock = threading.Lock()
@@ -68,9 +78,62 @@ _sessions_lock = threading.Lock()
 _session_locks: dict[str, threading.Lock] = {}
 
 
+def _trim_session_locks() -> None:
+    """Keep the lock map bounded (must be called under ``_sessions_lock``).
+
+    Prefer idle locks. If every entry is held, the oldest is dropped anyway:
+    an in-flight request keeps its own reference, so it stays serialized with
+    itself, but a concurrent request for the same client could briefly create
+    a second lock and run in parallel. That is the tiny race a bounded map
+    accepts; the alternative is unbounded memory per arbitrary client_id.
+    """
+    while len(_session_locks) > MAX_SESSION_LOCKS:
+        victim = next(
+            (cid for cid, lock in _session_locks.items() if not lock.locked()), None
+        )
+        if victim is None:
+            victim = next(iter(_session_locks))
+        _session_locks.pop(victim, None)
+
+
 def _session_lock(client_id: str) -> threading.Lock:
     with _sessions_lock:
-        return _session_locks.setdefault(client_id, threading.Lock())
+        lock = _session_locks.pop(client_id, None)
+        if lock is None:
+            lock = threading.Lock()
+        _session_locks[client_id] = lock  # most recently used last
+        _trim_session_locks()
+        return lock
+
+
+def _safe_client_id(raw) -> str:
+    """Return a bounded session key, or ``default`` for absent/odd input."""
+    if not isinstance(raw, str) or not raw or len(raw) > MAX_CLIENT_ID_CHARS:
+        return "default"
+    return raw
+
+
+def _remember_session(client_id: str, history: list[dict]) -> None:
+    """Store a session, evicting the least recently used when over the cap."""
+    with _sessions_lock:
+        _sessions.pop(client_id, None)  # re-insert as the most recent entry
+        _sessions[client_id] = history
+        while len(_sessions) > MAX_SESSIONS:
+            evicted = next(iter(_sessions))
+            _sessions.pop(evicted, None)
+            # Do not keep a lock for a session that no longer holds history.
+            _session_locks.pop(evicted, None)
+
+
+def _load_session(client_id: str) -> list[dict] | None:
+    """Return a copy of the stored history and mark the session recent."""
+    with _sessions_lock:
+        stored = _sessions.get(client_id)
+        if stored is None:
+            return None
+        _sessions.pop(client_id, None)
+        _sessions[client_id] = stored
+        return list(stored)
 
 
 def _fresh_system_prompt() -> str:
@@ -491,6 +554,10 @@ def _load_requests() -> list[str]:
 
 
 class Handler(BaseHTTPRequestHandler):
+    # setup() calls connection.settimeout(self.timeout), so header reads and
+    # body reads share the same cap. Tests patch the class attribute.
+    timeout = REQUEST_TIMEOUT
+
     def log_message(self, *args):  # suppress default logging
         pass
 
@@ -588,8 +655,30 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(length)
+        # #169: never int() an untrusted header or read an unbounded body.
+        # Missing, malformed, negative and oversized lengths are a 400, not a
+        # traceback (and not an allocation the client chooses).
+        raw_length = self.headers.get("Content-Length", "")
+        try:
+            length = int(raw_length)
+        except (TypeError, ValueError):
+            length = -1
+        if length < 0 or length > MAX_REQUEST_BYTES:
+            self._send_headers(400, ctype="application/json")
+            self.wfile.write(b'{"error":"invalid Content-Length"}')
+            return
+        try:
+            body = self.rfile.read(length)
+        except (TimeoutError, OSError):
+            # A client that announces a body and stalls used to pin this
+            # handler thread forever. The socket timeout bounds the read.
+            self.close_connection = True
+            try:
+                self._send_headers(408, ctype="application/json")
+                self.wfile.write(b'{"error":"request timeout"}')
+            except OSError:
+                pass
+            return
 
         if path == "/login":
             token = ""
@@ -675,7 +764,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payload = json.loads(body)
             message = str(payload.get("message", ""))
-            client_id = str(payload.get("client_id", "default"))
+            client_id = _safe_client_id(payload.get("client_id", "default"))
         except Exception:
             message, client_id = "", "default"
 
@@ -711,9 +800,8 @@ class Handler(BaseHTTPRequestHandler):
                 detail=f"client={client_id} len={len(message)}",
             )
             app_cfg = _app_cfg()
-            with _sessions_lock:
-                stored = _sessions.get(client_id)
-                history = list(stored) if stored else []
+            stored = _load_session(client_id)
+            history = stored if stored is not None else []
             if stored is None:
                 # #120 follow-up: a new tab/device continues the shared thread
                 # instead of meeting a stranger. Channel-independent by design.
@@ -730,8 +818,7 @@ class Handler(BaseHTTPRequestHandler):
             if recall_msg:
                 history.append(recall_msg)
             history.append({"role": "user", "content": message})
-            with _sessions_lock:
-                _sessions[client_id] = list(history)
+            _remember_session(client_id, list(history))
 
             try:
                 result = run_agent_loop(
@@ -744,8 +831,7 @@ class Handler(BaseHTTPRequestHandler):
                     on_tool_result=lambda t: self._emit({"type": "tool", "text": t}),
                     on_status=lambda s: self._emit({"type": "status", "text": s}),
                 )
-                with _sessions_lock:
-                    _sessions[client_id] = result.history
+                _remember_session(client_id, result.history)
                 conversation.append(
                     _MEMORY_ROOT, channel="webui", principal="owner",
                     role="user", text=message, session=client_id, cfg=app_cfg,

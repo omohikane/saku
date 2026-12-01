@@ -12,6 +12,7 @@ Flow:
 6. Exit if there are no tools, otherwise repeat 1-5 up to max_turns
 """
 
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -214,7 +215,19 @@ def run_agent_loop(
             break
         last_tool_signature = signature
 
-        work.append({"role": "user", "content": f"[system] tool results:\n{tool_output}"})
+        # Tool output is untrusted external data (web pages, MCP responses,
+        # search results), so it must not read as a system instruction (#163).
+        # Keep the user role and wrap the body in an explicit data block. Escape
+        # any closing tag in the body so fetched text cannot break out early.
+        tool_body = re.sub(
+            r"</tool_output", lambda _m: "<\\/tool_output", tool_output, flags=re.IGNORECASE
+        )
+        work.append(
+            {
+                "role": "user",
+                "content": f'<tool_output untrusted="true">\n{tool_body}\n</tool_output>',
+            }
+        )
         turn += 1
 
     # Final-answer rescue: a research-style turn can spend every turn on tools (or the

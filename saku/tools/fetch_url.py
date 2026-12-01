@@ -5,6 +5,8 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
+from saku import netguard
+
 
 class TextExtractor(HTMLParser):
     def __init__(self):
@@ -30,18 +32,8 @@ class TextExtractor(HTMLParser):
         return "\n".join(self._text)
 
 
-_ALLOWED_SCHEMES = ("http", "https")
 _MAX_SIZE = 100 * 1024  # 100 KB
 _TIMEOUT = 15
-
-
-def _is_private(host: str) -> bool:
-    import ipaddress
-    try:
-        addr = ipaddress.ip_address(host)
-        return addr.is_private or addr.is_loopback
-    except ValueError:
-        return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local")
 
 
 def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
@@ -49,12 +41,10 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
     if not url:
         return "[ERROR] url is required (use url=\"...\" or put URL in body)"
 
-    from urllib.parse import urlparse
-    parsed = urlparse(url)
-    if parsed.scheme not in _ALLOWED_SCHEMES:
-        return f"[ERROR] unsupported scheme: {parsed.scheme}"
-    if parsed.hostname and _is_private(parsed.hostname):
-        return "[ERROR] private/localhost URLs are not allowed"
+    try:
+        netguard.check_url(url)
+    except netguard.BlockedURL as e:
+        return f"[ERROR] blocked URL: {e}"
 
     print(f"[*] Fetching: {url}")
     req = urllib.request.Request(
@@ -63,7 +53,7 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
+        with netguard.build_opener().open(req, timeout=_TIMEOUT) as resp:
             raw = resp.read(_MAX_SIZE)
             content_type = resp.headers.get("Content-Type", "")
             if "application/json" in content_type or url.endswith(".json"):
@@ -81,6 +71,8 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
 
         return text
 
+    except netguard.BlockedURL as e:
+        return f"[ERROR] blocked URL: {e}"
     except urllib.error.HTTPError as e:
         return f"[ERROR] HTTP {e.code}: {e.reason}"
     except urllib.error.URLError as e:

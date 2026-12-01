@@ -33,9 +33,49 @@ def total_tokens(history: list[dict]) -> int:
     return sum(estimate_tokens(str(m.get("content", ""))) for m in history)
 
 
+_LEGACY_TOOL_RESULT_PREFIX = "[system] tool results:"
+_TOOL_OUTPUT_PREFIX = "<tool_output"
+_TOOL_OUTPUT_CLOSE = "</tool_output>"
+
+_TRUNCATION_MARKER = "\n\n[... tool output truncated to save context ...]"
+
+
 def is_tool_result_message(msg: dict) -> bool:
-    """Whether the message is a "tool results" message in history (user-role tool results block)."""
-    return msg.get("role") == "user" and str(msg.get("content", "")).startswith("[system] tool results:")
+    """Whether the message is a user-role tool results block.
+
+    Recognizes both the current ``<tool_output ...>`` wrapper (#163) and the
+    legacy ``[system] tool results:`` prefix, so old sessions and history stay
+    prunable.
+    """
+    if msg.get("role") != "user":
+        return False
+    content = str(msg.get("content", ""))
+    return content.startswith(_TOOL_OUTPUT_PREFIX) or content.startswith(
+        _LEGACY_TOOL_RESULT_PREFIX
+    )
+
+
+def _truncate_tool_result(content: str, limit: int) -> str:
+    """Cut a tool result to about ``limit`` characters, keeping the wrapper balanced."""
+    if content.startswith(_TOOL_OUTPUT_PREFIX):
+        stripped = content.rstrip()
+        body = (
+            stripped[: -len(_TOOL_OUTPUT_CLOSE)]
+            if stripped.endswith(_TOOL_OUTPUT_CLOSE)
+            else stripped
+        )
+        opening_end = body.find("\n")
+        opening = body[: opening_end + 1] if opening_end != -1 else ""
+        body = body[len(opening):]
+        tail = _TRUNCATION_MARKER + "\n" + _TOOL_OUTPUT_CLOSE
+        # ``limit`` is the whole message budget; keep the markers inside it and
+        # never grow the original message.
+        room = min(
+            max(0, limit - len(opening) - len(tail)),
+            max(0, len(content) - len(opening) - len(tail)),
+        )
+        return opening + body[:room] + tail
+    return content[:limit] + _TRUNCATION_MARKER
 
 
 def trim_old_tool_results(history: list[dict], ctx: ContextConfig) -> list[dict]:
@@ -57,7 +97,7 @@ def trim_old_tool_results(history: list[dict], ctx: ContextConfig) -> list[dict]
                 content = str(msg["content"])
                 if len(content) > ctx.max_tool_result_chars:
                     msg = dict(msg)
-                    msg["content"] = content[: ctx.max_tool_result_chars] + "\n\n[... tool output truncated to save context ...]"
+                    msg["content"] = _truncate_tool_result(content, ctx.max_tool_result_chars)
         out.append(msg)
     out.reverse()
     return out
@@ -120,6 +160,19 @@ def _shrink_text(text: str, target_tokens: int) -> str:
     return text[:head] + marker + (text[-tail:] if tail else "")
 
 
+def _shrink_tool_result(text: str, target_tokens: int) -> str:
+    """Cut a wrapped tool result without losing its opening/closing tags."""
+    if target_tokens <= 0:
+        return ""
+    current = estimate_tokens(text)
+    if current <= target_tokens:
+        return text
+    keep_chars = max(_MIN_MESSAGE_CHARS, int(len(text) * target_tokens / current))
+    if keep_chars >= len(text):
+        return text
+    return _truncate_tool_result(text, keep_chars)
+
+
 def enforce_budget(
     history: list[dict], budget_tokens: int, ctx: ContextConfig | None = None
 ) -> tuple[list[dict], int]:
@@ -150,7 +203,12 @@ def enforce_budget(
         content = str(work[idx].get("content", ""))
         current = estimate_tokens(content)
         target = max(1, current - (total - budget_tokens))
-        shrunk = _shrink_text(content, target)
+        # A wrapped tool result must keep its data-block markers; plain text can
+        # lose its middle. Legacy tool results stay on the plain path.
+        if content.startswith(_TOOL_OUTPUT_PREFIX):
+            shrunk = _shrink_tool_result(content, target)
+        else:
+            shrunk = _shrink_text(content, target)
         if estimate_tokens(shrunk) >= current:
             break
         work[idx] = {**work[idx], "content": shrunk}

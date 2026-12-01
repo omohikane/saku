@@ -4,9 +4,11 @@ Reads config.toml from the repo root (the parent of saku/).
 Provides ``LlmConfig`` to pass LLM settings per call.
 """
 
+import errno
 import os
 import posixpath
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -297,6 +299,37 @@ def _entry_matches(rel: str, entry: str) -> bool:
     return rel == base or rel.startswith(base + "/")
 
 
+def reserved_tool_names() -> frozenset[str]:
+    """Lowercase stems of the built-in tool modules (``saku/tools/*.py``).
+
+    The set is derived from the modules that actually exist, not hardcoded, so a
+    new built-in is protected without touching this function (#160).
+    """
+    return frozenset(
+        p.stem.lower()
+        for p in (CODE_ROOT / "tools").glob("*.py")
+        if p.stem != "__init__"
+    )
+
+
+def is_reserved_tool_path(rel: str) -> bool:
+    """Whether ``rel`` would shadow a built-in tool (``tools/<builtin>.py``).
+
+    Only the exact top-level path is reserved: ``tools/sub/<name>.py`` or a file
+    with another extension can never replace a built-in, and custom tool names
+    stay available. The comparison is case-insensitive because a case variant
+    (``tools/WRITE_FILE.py``, or ``.PY`` on a case-insensitive filesystem)
+    resolves to the same module a built-in lookup would load.
+    """
+    normalized = normalize_memory_path(rel)
+    if normalized is None:
+        return False
+    parts = normalized.split("/")
+    if len(parts) != 2 or parts[0] != "tools" or not parts[1].lower().endswith(".py"):
+        return False
+    return parts[1][:-3].lower() in reserved_tool_names()
+
+
 def normalize_memory_path(path: str) -> str | None:
     """Lexically normalize a memory-relative path for policy decisions (#124).
 
@@ -327,6 +360,48 @@ def normalize_memory_path(path: str) -> str | None:
     return rel
 
 
+def resolve_memory_path(base: Path, rel: str) -> str | None:
+    """Resolve a normalized memory-relative path and return it base-relative.
+
+    ``normalize_memory_path()`` is deliberately lexical, so an existing symlink
+    inside memory (``study/x.md -> ../meta.md``) passes the policy under its own
+    name and the write then follows the link to a denied file (#165). Mutation
+    tools therefore normalize, call this helper, and run the policy on the
+    returned path instead of the lexical one. ``resolve()`` is non-strict: a
+    path that does not exist yet resolves through its existing parent, so
+    ordinary new files keep working.
+
+    Returns ``None`` when the resolved target leaves ``base`` (an escaping
+    symlink, or ``..``) or when resolution itself fails (a symlink loop). The
+    base itself resolves to ``"."``.
+
+    This is best-effort, not a sandbox: a symlink created *between* this check
+    and the write (TOCTOU) is not seen by it. Everything runs as one user, so a
+    same-uid writer can always race the tool; the check removes the static
+    bypass (a link committed or created earlier), not the race.
+    """
+    try:
+        root = base.resolve()
+        target = (base / rel).resolve()
+    except (RuntimeError, OSError, ValueError):
+        # A resolution failure is a denial, not an exception escaping into the
+        # tool dispatcher.
+        return None
+    try:
+        # Python 3.13+ resolve() silently returns the path for a symlink loop;
+        # stat() is where the loop surfaces (ELOOP). A missing target (ENOENT)
+        # or a non-directory parent is fine here: writes may create the file.
+        os.stat(target)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None
+    except ValueError:
+        return None
+    if not target.is_relative_to(root):
+        return None
+    return target.relative_to(root).as_posix()
+
+
 def load_path_policy(cfg: dict) -> PathPolicy:
     """Load the read/write path policy from the [paths] config section.
 
@@ -352,6 +427,67 @@ def get_path_policy() -> PathPolicy:
         cfg, _ = load_config()
         _policy_cache = load_path_policy(cfg)
     return _policy_cache
+
+
+# ── Tools Config (EXECUTE_CODE sandbox, #164) ───────────
+# ``auto`` uses bwrap when it works and the #159 environment scrub otherwise.
+# ``bwrap`` requires the sandbox (EXECUTE_CODE fails closed when it is
+# unavailable), while ``off`` keeps the pre-#164 behaviour. The environment
+# override is read on every call so tests can force a mode without reloading.
+TOOLS_SANDBOX_MODES = ("auto", "bwrap", "off")
+
+
+@dataclass
+class ToolsConfig:
+    sandbox: str = "auto"
+
+
+_warned_sandbox_values: set[tuple[str, str]] = set()
+
+
+def _warn_invalid_sandbox(source: str, value: str, fallback: str) -> None:
+    """Warn once per invalid value/source without failing open silently."""
+    key = (source, value)
+    if key in _warned_sandbox_values:
+        return
+    _warned_sandbox_values.add(key)
+    allowed = ", ".join(TOOLS_SANDBOX_MODES)
+    print(
+        f"[saku] {source} = {value!r} is invalid; {fallback} "
+        f"(allowed: {allowed})",
+        file=sys.stderr,
+    )
+
+
+def load_tools_config(cfg: dict) -> ToolsConfig:
+    t = cfg.get("tools", {}) or {}
+    value = str(t.get("sandbox", "auto")).strip().lower()
+    if value not in TOOLS_SANDBOX_MODES:
+        _warn_invalid_sandbox('[tools] sandbox', value, 'using "auto"')
+        value = "auto"
+    return ToolsConfig(sandbox=value)
+
+
+_tools_cache: "ToolsConfig | None" = None
+
+
+def get_tools_config() -> ToolsConfig:
+    """Return the cached [tools] config."""
+    global _tools_cache
+    if _tools_cache is None:
+        cfg, _ = load_config()
+        _tools_cache = load_tools_config(cfg)
+    return _tools_cache
+
+
+def get_sandbox_mode() -> str:
+    """Resolve the EXECUTE_CODE sandbox mode (env override wins)."""
+    override = os.environ.get("SAKU_SANDBOX", "").strip().lower()
+    if override in TOOLS_SANDBOX_MODES:
+        return override
+    if override:
+        _warn_invalid_sandbox("SAKU_SANDBOX", override, "ignoring the override")
+    return get_tools_config().sandbox
 
 
 # ── Context Config (used in Phase B) ────────────────────

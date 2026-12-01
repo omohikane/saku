@@ -30,6 +30,29 @@ def test_enforce_budget_shrinks_one_huge_message():
     assert history[1]["content"] == huge
 
 
+def test_enforce_budget_keeps_tool_output_wrapper_balanced():
+    """#163: shrinking a wrapped tool result must not drop the closing tag."""
+    content = (
+        '<tool_output untrusted="true">\n'
+        + "external data " * 2000
+        + "\n</tool_output>"
+    )
+    history = [
+        {"role": "system", "content": "system prompt"},
+        {"role": "user", "content": content},
+        {"role": "user", "content": "最新の依頼"},
+    ]
+    out, shaved = context.enforce_budget(history, 300)
+
+    shrunk = next(m["content"] for m in out if "<tool_output" in str(m["content"]))
+    assert shaved > 0
+    assert shrunk.startswith('<tool_output untrusted="true">')
+    assert shrunk.count("</tool_output>") == 1
+    assert shrunk.rstrip().endswith("</tool_output>")
+    assert len(shrunk) <= len(content)
+    assert "truncated" in shrunk
+
+
 def test_enforce_budget_drops_old_messages_before_the_request():
     history = [{"role": "system", "content": "sys"}]
     for i in range(20):

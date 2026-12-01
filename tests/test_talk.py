@@ -58,12 +58,29 @@ class Sandbox:
         self.memory.mkdir(parents=True)
         self._old_env = os.environ.get(ENV_NAME)
         os.environ[ENV_NAME] = SAYO_TOKEN
+        # Operational logs must land in the sandbox, never at the real
+        # config.toml paths (identity.audit / conversation.append both honor
+        # these env overrides).
+        self._old_log_env: dict[str, str | None] = {}
+        state = self.memory / "state"
+        state.mkdir(parents=True, exist_ok=True)
+        for key, name in (
+            ("SAKU_AUDIT_FILE", "audit.log"),
+            ("SAKU_CONVERSATION_FILE", "conversation.jsonl"),
+        ):
+            self._old_log_env[key] = os.environ.get(key)
+            os.environ[key] = str(state / name)
 
     def close(self) -> None:
         if self._old_env is None:
             os.environ.pop(ENV_NAME, None)
         else:
             os.environ[ENV_NAME] = self._old_env
+        for key, value in self._old_log_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         self._tmp.cleanup()
 
     def engine(self, cfg: dict | None = None, stub=None, **kw) -> talk.TalkEngine:
@@ -255,6 +272,8 @@ def test_llm_failure_consumes_no_quota_and_no_history():
 
 def test_talk_writes_nothing_to_memory():
     sb = Sandbox()
+    user_marker = "USER-MARKER-7b2c"
+    reply_marker = "REPLY-MARKER-7b2c"
     try:
         (sb.memory / "MEMORY.md").write_text("- fact\n", encoding="utf-8")
         (sb.memory / "principles").mkdir()
@@ -265,16 +284,41 @@ def test_talk_writes_nothing_to_memory():
             for p in sb.memory.rglob("*")
             if p.is_file()
         }
-        engine = sb.engine(stub=StubReply("reply"))
-        engine.talk("小夜", "hello", now=1_000.0)
+        engine = sb.engine(stub=StubReply(f"{reply_marker} acknowledged"))
+        engine.talk("小夜", f"{user_marker} hello", now=1_000.0)
         after = {
             p.relative_to(sb.memory): p.read_bytes()
             for p in sb.memory.rglob("*")
             if p.is_file()
         }
         changed = {k for k in after if k not in before or before[k] != after[k]}
-        # the ONLY new/changed file is the audit log
-        assert changed == {Path("mail/talk.log")}, changed
+        # The turn's operational logs are expected: the talk audit log, and the
+        # identity audit / shared conversation records under state/. What this
+        # test guards is that the exchange never leaks into durable memory
+        # notes (MEMORY.md, principles, journal, monologue, ...).
+        assert Path("mail/talk.log") in changed, changed
+        operational = {Path("mail/talk.log")}
+        unexpected = {
+            p for p in changed
+            if p not in operational and p.parts[:1] != ("state",)
+        }
+        assert not unexpected, f"talk wrote outside operational logs: {unexpected}"
+        for note in (Path("MEMORY.md"), Path("principles/p.md"), Path("request_list.md")):
+            assert note not in changed, f"talk wrote to a memory note: {note}"
+
+        # The markers may live in the talk audit log (its digest quotes the
+        # first 40 characters) and in the shared conversation record, but in
+        # no other file under the memory root — in particular not in the
+        # identity audit log or any memory note.
+        conversation_file = Path("state/conversation.jsonl")
+        marker_files = set()
+        for rel, data in after.items():
+            text = data.decode("utf-8", "replace")
+            if user_marker in text or reply_marker in text:
+                marker_files.add(rel)
+        assert marker_files == {Path("mail/talk.log"), conversation_file}, marker_files
+        audit_text = after[Path("state/audit.log")].decode("utf-8", "replace")
+        assert user_marker not in audit_text and reply_marker not in audit_text
     finally:
         sb.close()
 

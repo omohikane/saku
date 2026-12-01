@@ -4,18 +4,10 @@ import json
 import urllib.request
 from pathlib import Path
 
-_ALLOWED_SCHEMES = ("http", "https")
+from saku import netguard
+
 _MAX_SIZE = 50 * 1024
 _TIMEOUT = 15
-
-
-def _is_private(host: str) -> bool:
-    import ipaddress
-    try:
-        addr = ipaddress.ip_address(host)
-        return addr.is_private or addr.is_loopback
-    except ValueError:
-        return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local")
 
 
 def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
@@ -28,12 +20,10 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
     if method not in ("GET", "POST"):
         return f"[ERROR] unsupported method: {method}"
 
-    from urllib.parse import urlparse
-    parsed = urlparse(url)
-    if parsed.scheme not in _ALLOWED_SCHEMES:
-        return f"[ERROR] unsupported scheme: {parsed.scheme}"
-    if parsed.hostname and _is_private(parsed.hostname):
-        return "[ERROR] private/localhost URLs are not allowed"
+    try:
+        netguard.check_url(url)
+    except netguard.BlockedURL as e:
+        return f"[ERROR] blocked URL: {e}"
 
     headers = {"User-Agent": "SAKU/1.0"}
     data = None
@@ -48,7 +38,7 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
 
     try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
+        with netguard.build_opener().open(req, timeout=_TIMEOUT) as resp:
             raw = resp.read(_MAX_SIZE)
             text = raw.decode("utf-8", errors="replace")
             ct = resp.headers.get("Content-Type", "")
@@ -62,6 +52,8 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
 
         return text[:5000] if len(text) > 5000 else text
 
+    except netguard.BlockedURL as e:
+        return f"[ERROR] blocked URL: {e}"
     except urllib.error.HTTPError as e:
         return f"[ERROR] HTTP {e.code}: {e.reason}"
     except urllib.error.URLError as e:

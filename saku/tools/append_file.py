@@ -2,12 +2,22 @@
 
 Supports optional heading parameter: when specified, content is inserted
 directly after the matching ## heading line, before the next ## or ### heading.
+
+The policy runs on the *resolved* path (#165), so a symlink cannot append to a
+denied file under another name. The meta.md exception applies to the canonical
+path only: an alias (``study/x.md -> ../meta.md``) is refused, because the
+append affordance is for meta.md itself, not for any name that reaches it.
 """
 
 import re
 from pathlib import Path
 
-from saku.config import get_path_policy, normalize_memory_path
+from saku.config import (
+    get_path_policy,
+    is_reserved_tool_path,
+    normalize_memory_path,
+    resolve_memory_path,
+)
 
 
 def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
@@ -20,9 +30,21 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
 
     heading = kwargs.get("heading", "").strip()
 
-    rel = normalize_memory_path(path)
-    if rel is None:
+    lexical = normalize_memory_path(path)
+    if lexical is None:
         return f"[DENY] cannot append to: {path}"
+
+    rel = resolve_memory_path(base, lexical)
+    if rel is None:
+        return "[DENY] scope outside memory directory"
+
+    if is_reserved_tool_path(rel):
+        return f"[DENY] {rel} is a built-in tool name; built-in tools cannot be replaced"
+
+    # The append-only meta.md exception is for the canonical path; a symlink
+    # alias would otherwise make it a general write bypass (#165).
+    if rel == "meta.md" and lexical != rel:
+        return f"[DENY] cannot append to: {path} (symlink to meta.md)"
 
     if rel == "meta.md" and not heading:
         return "[ERROR] meta.md requires heading= parameter to specify which ## section to append to"
@@ -31,10 +53,22 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
     if not (policy.is_write_allowed(rel) or rel == "meta.md"):
         return f"[DENY] cannot append to: {path}"
 
-    target = (base / rel).resolve()
-    if not target.is_relative_to(base.resolve()):
-        return "[DENY] scope outside memory directory"
+    # Re-validate immediately before appending: re-resolve the already-resolved
+    # path and re-run the same policy checks. A component swapped for a symlink
+    # after the first check makes resolution differ (or land on a denied path)
+    # and is refused. This does not remove the race — the window remains
+    # between this check and the write below.
+    again = resolve_memory_path(base, rel)
+    if again != rel:
+        return "[DENY] path changed during the check"
+    if is_reserved_tool_path(again):
+        return f"[DENY] {again} is a built-in tool name; built-in tools cannot be replaced"
+    if again == "meta.md" and lexical != again:
+        return f"[DENY] cannot append to: {path} (symlink to meta.md)"
+    if not (policy.is_write_allowed(again) or again == "meta.md"):
+        return f"[DENY] cannot append to: {path}"
 
+    target = base / again
     target.parent.mkdir(parents=True, exist_ok=True)
 
     exists = target.exists()
