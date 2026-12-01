@@ -70,7 +70,7 @@ SAKU comes with a built-in set of tools located in `saku/tools/`:
 | `DELETE_FILE` | Deletes a file in allowed directories (blocks system files and `saku/tools/`). |
 | `MOVE_FILE` | Moves or renames a file within allowed directories. Refuses a built-in tool name as either source or destination. |
 | `RUN_TESTS` | Executes the SAKU test suite (`test_saku.py`) and returns results. |
-| `GREP_CODE` | Searches Python source code in `saku/tools/` and `tools/` with regex. |
+| `GREP_CODE` | Searches Python source code in `saku/tools/` and `tools/` with regex. Pattern length, per-file bytes, walked entries and wall clock are bounded, and a conservative ReDoS heuristic rejects obvious nested-quantifier shapes. See [GREP_CODE limits](#grep_code-limits-redos-mitigation). |
 | `GIT` | Runs a structural allowlist of git subcommands (`status`, `diff`, `add`, `commit`, `log`, `branch`) with fixed flags per subcommand. Global options (`-c`, `-C`, `--git-dir`, `--work-tree`, `--exec-path`, `--config-env`) and unknown flags are refused. Revisions such as `HEAD`, `HEAD~3`, `main..dev` and `origin/dev` are allowed for `diff`/`log`; paths must be relative, have no `..` segment, and follow `--` for `diff`/`log` (`add` also accepts relative paths positionally). `commit` requires `-m`/`--message` (it never opens an editor) and refuses paths, including `commit -- <path>`. `branch` is read-only; a pattern requires `--list` or a value option such as `--contains`/`--merged`/`--points-at`. |
 | `API_CALL` | Makes HTTP GET/POST calls to external APIs. The SSRF guard resolves the host and requires every address to be globally routable (loopback, private, link-local, reserved, multicast, unspecified and CGNAT are refused, including IPv4 embedded in IPv6 forms), rejects `localhost`/`*.localhost`/`*.local` and percent-encoded hostnames before lookup, and re-checks every redirect. Proxy environment variables are ignored so the check and the connection are both direct. A DNS-rebinding race between the check and the connect remains possible. |
 | `SWITCH_PROFILE` | Switches the active LLM profile (local, openai, openrouter, anthropic). |
@@ -120,6 +120,32 @@ memory allow-list cannot be reached through the source tree. A path inside a
 configured `vault_read` root that cannot be resolved safely (an escaping link,
 a NUL byte, a symlink loop) is a denial rather than a memory-root lookup.
 The read check is best-effort in the same TOCTOU sense as the mutation tools.
+
+---
+
+## GREP_CODE limits (ReDoS mitigation)
+
+`GREP_CODE` compiles a model-supplied regular expression, and Python's `re`
+module has no timeout. One call is bounded by:
+
+- **pattern length**: at most 200 characters (`[ERROR] pattern too long`);
+- **per-file read**: at most 512 KiB; larger files are truncated and the result
+  carries a note;
+- **walk budget**: at most 2000 walked entries, counting directories and every
+  file, not only `.py`. Symlinks are never followed and non-regular files
+  (FIFOs, sockets, devices) are never opened;
+- **wall clock**: 5 seconds, after which the search stops and the result
+  carries a note.
+
+On top of those caps, a **conservative heuristic** rejects the classic
+nested-quantifier and ambiguous-alternation shapes (`(a+)+`, `(a?){5}`,
+`(a|aa)+`, `((a+))+`) with
+`[ERROR] pattern rejected: nested quantifier or ambiguous repetition (heuristic)`.
+
+This heuristic is **not a complete ReDoS fix**. It recognizes obvious shapes
+rather than proving a pattern safe. A pattern it misses is only bounded by the
+length, byte, entry and time caps above, because Python's `re` cannot be
+interrupted or given a timeout.
 
 ---
 
