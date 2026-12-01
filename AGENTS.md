@@ -11,7 +11,7 @@ Additional rules for this repository, on top of the global `~/.config/opencode/A
 
 - **Always run tests after code changes**:
   ```bash
-  cd tests && for t in test_*.py; do [ "$t" = test_mcp_server.py ] && continue; uv run --frozen --extra mcp --extra ui python "$t" || echo "FAILED $t"; done; for t in security/test_*.py; do uv run --frozen --extra mcp --extra ui python "$t" || echo "FAILED $t"; done
+  cd tests && fail=0; for t in test_*.py; do [ "$t" = test_mcp_server.py ] && continue; uv run --frozen --extra mcp --extra ui python "$t" || { echo "FAILED $t"; fail=1; }; done; for t in security/test_*.py; do uv run --frozen --extra mcp --extra ui python "$t" || { echo "FAILED $t"; fail=1; }; done; exit $fail
   ```
   `test_mcp_server.py` is a stdio fixture and is skipped; `tests/security/` is included. The optional `mcp` and `ui` extras are required by the suite.
 - CI (GitHub Actions) runs all tests.
