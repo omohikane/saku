@@ -11,6 +11,7 @@ import traceback
 from pathlib import Path
 
 from .config import reserved_tool_names
+from .toolargs import parse_tool_args
 
 
 def _tool_candidates(name_lower: str, memory_root: Path, code_root: Path) -> list[Path]:
@@ -164,7 +165,7 @@ def _mcp_arguments(schema: dict, args_str: str, body: str) -> dict:
         if len(props) == 1:
             return {props[0]: data}
         raise ValueError("JSON body must be an object (or the schema must have one property)")
-    return coerce_arguments(schema, dict(re.findall(r'(\w+)="(.*?)"', args_str)))
+    return coerce_arguments(schema, parse_tool_args(args_str))
 
 
 def _run_mcp_tool(name: str, args_str: str, body: str) -> str | None:
@@ -192,7 +193,10 @@ def _run_mcp_tool(name: str, args_str: str, body: str) -> str | None:
         else:
             server, tool_name, schema = binding.server, binding.name, binding.input_schema
 
-        args = _mcp_arguments(schema, args_str, body)
+        try:
+            args = _mcp_arguments(schema, args_str, body)
+        except ValueError as e:
+            return f"[{name}] [ERROR] invalid tool arguments: {e}"
         problem = validate_arguments(schema, args)
         if problem:
             return f"[{name}] [ERROR] invalid arguments: {problem}"
@@ -328,7 +332,11 @@ def exec_tools(
                 results.append(mcp_result)
             continue
 
-        args = dict(re.findall(r'(\w+)="(.*?)"', args_str))
+        try:
+            args = parse_tool_args(args_str)
+        except ValueError as e:
+            results.append(f"[{name}] [ERROR] invalid tool arguments: {e}")
+            continue
         path = args.get("path", "")
 
         try:
