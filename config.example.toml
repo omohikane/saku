@@ -49,6 +49,16 @@ model = ""
 # headers = { "x-opencode-session" = "saku" }
 # Authorization は api_key から組み立てるので、ここでは上書きできない。
 
+[llm.profiles.strata]
+# Local Strata engine (Qwen3.8-Flash-Next IQ2_XS) — issue #35
+# A second local llama.cpp server on :8080. Keep `local` as the fallback.
+api_url = "http://127.0.0.1:8080/v1/chat/completions"
+api_key = ""
+model = ""                      # llama-server serves one model; leave empty
+reasoning_effort = "low"        # none / low / medium / high (see the local profile notes)
+# context_window = 8192
+# working_budget_tokens = 4096
+
 # LLM instances - 複数ローカルサーバを名前付きで使い分ける（Phase A: 定義のみ / Phase C以降で本格利用）
 # インスタンスはプロファイルを参照し、必要に応じて上書きできる。
 # [llm.instances.main]
