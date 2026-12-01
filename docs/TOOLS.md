@@ -112,8 +112,14 @@ writer share one account. `DELETE_FILE` and `MOVE_FILE` only unlink/rename the
 named entry, so a swap cannot make them destroy the target. Hard links cannot
 be detected by path resolution at all (a same-uid process can create one), so
 the policy cannot tell a hard link to `meta.md` from an ordinary file; that gap
-belongs to the sandbox work in #164. `READ_FILE` and `LIST_DIR` are still
-lexical and were not changed by #165.
+belongs to the sandbox work in #164. `READ_FILE` and `LIST_DIR` apply the
+resolved-path decision too (#167): a link under an allowed directory that
+reaches a read-denied file or leaves the vault slice is refused, and a `saku/`
+read must resolve back inside `saku/`, so a repo-root `identity/` entry in the
+memory allow-list cannot be reached through the source tree. A path inside a
+configured `vault_read` root that cannot be resolved safely (an escaping link,
+a NUL byte, a symlink loop) is a denial rather than a memory-root lookup.
+The read check is best-effort in the same TOCTOU sense as the mutation tools.
 
 ---
 

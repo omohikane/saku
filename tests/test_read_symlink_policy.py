@@ -51,6 +51,12 @@ def _use_access(cfg: dict):
     return original
 
 
+def _use_default_policy():
+    original = cfg_mod._policy_cache
+    cfg_mod._policy_cache = cfg_mod.load_path_policy({})
+    return original
+
+
 def _symlinks_supported() -> bool:
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp)
@@ -191,6 +197,77 @@ def test_plain_read_and_list_are_unchanged():
             cfg_mod._policy_cache = original
         assert read_out == "plain note", read_out
         assert "plain.md" in list_out, list_out
+
+
+def test_saku_symlink_to_repo_identity_is_denied():
+    """A link under saku/ must not reach a repo-root file allowed for memory."""
+    if _skip_if_no_symlinks():
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp) / "repo"
+        (repo / "saku" / "pkg").mkdir(parents=True)
+        (repo / "identity").mkdir()
+        (repo / "identity" / "y.md").write_text("identity secret", encoding="utf-8")
+        (repo / "saku" / "pkg" / "__init__.py").write_text(
+            "source file", encoding="utf-8"
+        )
+        (repo / "saku" / "escape.py").symlink_to("../identity/y.md")
+        memory = repo / "memory"
+        original_policy = _use_default_policy()
+        original_read_root = read_file._CODE_ROOT
+        original_list_root = list_dir._CODE_ROOT
+        read_file._CODE_ROOT = repo / "saku"
+        list_dir._CODE_ROOT = repo / "saku"
+        try:
+            read_out = read_file.run(memory, path="saku/escape.py")
+            list_out = list_dir.run(memory, path="saku/escape.py")
+            normal_read = read_file.run(memory, path="saku/pkg/__init__.py")
+            normal_list = list_dir.run(memory, path="saku/pkg")
+        finally:
+            read_file._CODE_ROOT = original_read_root
+            list_dir._CODE_ROOT = original_list_root
+            cfg_mod._policy_cache = original_policy
+        assert read_out.startswith("[DENY]"), read_out
+        assert list_out.startswith("[DENY]"), list_out
+        assert normal_read == "source file", normal_read
+        assert "__init__.py" in normal_list, normal_list
+
+
+def test_vault_path_with_a_nul_byte_is_denied():
+    with tempfile.TemporaryDirectory() as tmp:
+        vault = Path(tmp) / "vault"
+        memory = vault / "_saku" / "memory"
+        memory.mkdir(parents=True)
+        (vault / "01_Notes").mkdir()
+        original_access = _use_access({"access": {"vault_read": ["01_Notes/"]}})
+        try:
+            resolved = access.resolve_vault_path(memory, "01_Notes/bad\x00.md")
+            out = read_file.run(memory, path="01_Notes/bad\x00.md")
+        finally:
+            access._cfg_cache = original_access
+        assert resolved is None, resolved
+        assert out.startswith("[DENY]"), out
+
+
+def test_vault_symlink_loop_is_denied_not_raised():
+    if _skip_if_no_symlinks():
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        vault = Path(tmp) / "vault"
+        memory = vault / "_saku" / "memory"
+        memory.mkdir(parents=True)
+        notes = vault / "01_Notes"
+        notes.mkdir()
+        (notes / "loop-a.md").symlink_to("loop-b.md")
+        (notes / "loop-b.md").symlink_to("loop-a.md")
+        original_access = _use_access({"access": {"vault_read": ["01_Notes/"]}})
+        try:
+            resolved = access.resolve_vault_path(memory, "01_Notes/loop-a.md")
+            out = read_file.run(memory, path="01_Notes/loop-a.md")
+        finally:
+            access._cfg_cache = original_access
+        assert resolved is None, resolved
+        assert out.startswith("[DENY]"), out
 
 
 def run_tests():

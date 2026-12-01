@@ -78,6 +78,10 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
         resolved_rel = resolve_memory_path(vault, rel)
         if resolved_rel is None:
             return "[DENY] scope outside vault"
+        # See READ_FILE: the resolved target must stay under saku/, not merely
+        # under a memory-read entry that happens to exist at the repo root.
+        if not resolved_rel.startswith("saku/"):
+            return "[DENY] scope outside saku/"
         if not get_path_policy().is_read_allowed(resolved_rel):
             return f"[DENY] cannot list: {path}"
         target = vault.resolve() / resolved_rel

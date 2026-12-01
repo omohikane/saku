@@ -76,6 +76,11 @@ def run(base: Path, path: str = "", body: str = "", **kwargs) -> str:
         resolved_rel = resolve_memory_path(root, rel)
         if resolved_rel is None:
             return "[DENY] scope outside vault"
+        # A memory-read policy entry such as identity/ must not make a symlink
+        # under saku/ read a repo-root file: the resolved target has to remain
+        # inside the source tree (#167 follow-up).
+        if not resolved_rel.startswith("saku/"):
+            return "[DENY] scope outside saku/"
         if not get_path_policy().is_read_allowed(resolved_rel):
             return f"[DENY] cannot read from: {path}"
         target = root.resolve() / resolved_rel

@@ -20,6 +20,8 @@ untouched: nothing here grants a write.
 
 from __future__ import annotations
 
+import errno
+import os
 import posixpath
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -85,6 +87,28 @@ def _clean(raw: str) -> str | None:
     return rel
 
 
+def _resolve_checked(path: Path) -> Path | None:
+    """Resolve ``path``, returning None when resolution itself cannot be trusted.
+
+    A NUL byte raises ``ValueError`` from ``resolve()``; a symlink loop raises
+    ``RuntimeError`` (or surfaces as ``ELOOP`` from ``stat()`` on Python 3.13+,
+    where ``resolve()`` returns the loop path). Both are denials, not
+    tracebacks that reach the tool dispatcher (#167 follow-up).
+    """
+    try:
+        resolved = path.resolve()
+    except (RuntimeError, OSError, ValueError):
+        return None
+    try:
+        os.stat(resolved)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None
+    except ValueError:
+        return None
+    return resolved
+
+
 def allowed_roots(memory_root: Path, cfg: dict | None = None) -> list[Path]:
     """Resolved directories that reads may reach (empty when not configured)."""
     acfg = load_access_config(cfg if cfg is not None else cached_cfg())
@@ -94,7 +118,9 @@ def allowed_roots(memory_root: Path, cfg: dict | None = None) -> list[Path]:
         rel = _clean(entry)
         if rel is None:
             continue
-        out.append((root / rel).resolve())
+        resolved = _resolve_checked(root / rel)
+        if resolved is not None:
+            out.append(resolved)
     return out
 
 
@@ -140,7 +166,9 @@ def resolve_vault_path(
         return None
     if any(part.startswith(".") for part in rel.split("/")):
         return None
-    candidate = (root / rel).resolve()
+    candidate = _resolve_checked(root / rel)
+    if candidate is None:
+        return None
     try:
         candidate.relative_to(root)
     except ValueError:
