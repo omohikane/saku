@@ -63,6 +63,10 @@ def _auth_state() -> tuple[str, str]:
 MAX_REQUEST_BYTES = 1024 * 1024  # 1 MiB
 MAX_CLIENT_ID_CHARS = 128
 MAX_SESSIONS = 32
+MAX_SESSION_LOCKS = MAX_SESSIONS * 2
+# A stalled request must not pin a handler thread forever. BaseHTTPRequestHandler
+# applies this to the connection in setup() (headers and body alike).
+REQUEST_TIMEOUT = 15  # seconds
 
 # Session history (client_id -> messages). The system prompt is index 0.
 _sessions: dict[str, list[dict]] = {}
@@ -74,9 +78,32 @@ _sessions_lock = threading.Lock()
 _session_locks: dict[str, threading.Lock] = {}
 
 
+def _trim_session_locks() -> None:
+    """Keep the lock map bounded (must be called under ``_sessions_lock``).
+
+    Prefer idle locks. If every entry is held, the oldest is dropped anyway:
+    an in-flight request keeps its own reference, so it stays serialized with
+    itself, but a concurrent request for the same client could briefly create
+    a second lock and run in parallel. That is the tiny race a bounded map
+    accepts; the alternative is unbounded memory per arbitrary client_id.
+    """
+    while len(_session_locks) > MAX_SESSION_LOCKS:
+        victim = next(
+            (cid for cid, lock in _session_locks.items() if not lock.locked()), None
+        )
+        if victim is None:
+            victim = next(iter(_session_locks))
+        _session_locks.pop(victim, None)
+
+
 def _session_lock(client_id: str) -> threading.Lock:
     with _sessions_lock:
-        return _session_locks.setdefault(client_id, threading.Lock())
+        lock = _session_locks.pop(client_id, None)
+        if lock is None:
+            lock = threading.Lock()
+        _session_locks[client_id] = lock  # most recently used last
+        _trim_session_locks()
+        return lock
 
 
 def _safe_client_id(raw) -> str:
@@ -92,7 +119,10 @@ def _remember_session(client_id: str, history: list[dict]) -> None:
         _sessions.pop(client_id, None)  # re-insert as the most recent entry
         _sessions[client_id] = history
         while len(_sessions) > MAX_SESSIONS:
-            _sessions.pop(next(iter(_sessions)), None)
+            evicted = next(iter(_sessions))
+            _sessions.pop(evicted, None)
+            # Do not keep a lock for a session that no longer holds history.
+            _session_locks.pop(evicted, None)
 
 
 def _load_session(client_id: str) -> list[dict] | None:
@@ -524,6 +554,10 @@ def _load_requests() -> list[str]:
 
 
 class Handler(BaseHTTPRequestHandler):
+    # setup() calls connection.settimeout(self.timeout), so header reads and
+    # body reads share the same cap. Tests patch the class attribute.
+    timeout = REQUEST_TIMEOUT
+
     def log_message(self, *args):  # suppress default logging
         pass
 
@@ -633,7 +667,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send_headers(400, ctype="application/json")
             self.wfile.write(b'{"error":"invalid Content-Length"}')
             return
-        body = self.rfile.read(length)
+        try:
+            body = self.rfile.read(length)
+        except (TimeoutError, OSError):
+            # A client that announces a body and stalls used to pin this
+            # handler thread forever. The socket timeout bounds the read.
+            self.close_connection = True
+            try:
+                self._send_headers(408, ctype="application/json")
+                self.wfile.write(b'{"error":"request timeout"}')
+            except OSError:
+                pass
+            return
 
         if path == "/login":
             token = ""
