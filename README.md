@@ -6,6 +6,14 @@ English | [日本語 (Japanese)](README.ja.md)
 
 ---
 
+## Support and tokens
+
+SAKU is not affiliated with any cryptocurrency or token. I have not authorized any coin, donation campaign, or creator-fee arrangement using SAKU or my name. Please do not buy tokens based on claims of supporting this project.
+
+There is currently no official channel for financial support. If one is opened in the future, it will be announced in this repository.
+
+---
+
 ## What is SAKU?
 
 SAKU is not just another chat assistant that forgets everything between sessions. SAKU is a framework for running a **persistent, self-evolving individual agent**:
@@ -61,6 +69,10 @@ uv pip install -e ".[mcp]"   # mcp is optional; omit if you don't use MCP server
 # 3. Setup configuration file
 cp config.example.toml config.toml
 # Edit config.toml to adjust api_url/keys/model names if necessary
+#
+# Or let the guided setup ask for you (memory location, bind address,
+# auth, systemd/Docker) and write config.toml for you:
+#   uv run python -m saku.cli bootstrap
 
 # 4. Initialize the memory/vault structure
 uv run python -m saku.cli setup
@@ -79,6 +91,7 @@ uv run python -m saku.ui
 uv run python -m saku.cli chat     # terminal chat
 uv run python -m saku.cli daemon   # background daemon only
 uv run python -m saku.cli dream    # run a dreaming cycle manually
+uv run python -m saku.cli status   # growth summary (memory/wiki counts, read-only)
 uv run python -m saku.ui --no-daemon  # Web UI without the autonomous loop
 ```
 
@@ -123,6 +136,7 @@ saku/                  # Core package (Python, uv-managed)
   context.py           # Context budget, tool-result pruning, compaction
   transport.py         # Tool dispatch ([[TOOL]] blocks + MCP tools)
   thinking.py          # <think> separation
+  verify.py            # Checks a report against what actually happened (#39/#52)
   ui.py                # Web UI (stdlib only, SSE streaming)
   dreaming.py          # Promotes journal/monologue -> MEMORY.md (long-term memory)
   wiki.py              # Self-organized knowledge base (notes, links, index)

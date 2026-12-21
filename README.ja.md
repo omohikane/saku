@@ -10,6 +10,14 @@
 
 ---
 
+## 支援とトークンについて
+
+SAKUは、暗号資産やトークンとは無関係です。SAKUや作者の名前を使ったコイン、寄付キャンペーン、creator-fee分配は、いずれも承認していません。SAKUへの支援を名乗るトークンは購入しないでください。
+
+現在、公式の支援窓口はありません。将来開設する場合は、このリポジトリで案内します。
+
+---
+
 ## What is SAKU?
 
 チャットに答えるだけのツールではありません。SAKUは：
@@ -80,6 +88,7 @@ uv run python -m saku.ui
 uv run python -m saku.cli chat      # ターミナル対話
 uv run python -m saku.cli daemon    # daemonのみ
 uv run python -m saku.cli dream     # dreaming（記憶昇格）を手動実行
+uv run python -m saku.cli status    # 成長のサマリ（記憶/wikiの件数、読み取り専用）
 uv run python -m saku.ui --no-daemon  # Web UIのみ（自動ループなし）
 ```
 
