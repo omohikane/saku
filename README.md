@@ -6,6 +6,14 @@ English | [日本語 (Japanese)](README.ja.md)
 
 ---
 
+## Support and tokens
+
+SAKU is not affiliated with any cryptocurrency or token. I have not authorized any coin, donation campaign, or creator-fee arrangement using SAKU or my name. Please do not buy tokens based on claims of supporting this project.
+
+There is currently no official channel for financial support. If one is opened in the future, it will be announced in this repository.
+
+---
+
 ## What is SAKU?
 
 SAKU is not just another chat assistant that forgets everything between sessions. SAKU is a framework for running a **persistent, self-evolving individual agent**:
