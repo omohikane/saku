@@ -5,7 +5,9 @@ In Phase C this will be extended as a conversion layer with MCP client/server.
 """
 
 import importlib.util
+import json
 import re
+import shlex
 import sys
 import traceback
 from pathlib import Path
@@ -129,6 +131,65 @@ def strip_single_bracket_calls(raw: str) -> str:
     return SINGLE_BRACKET_CALL_RE.sub(
         lambda m: "" if _looks_like_tool_call(m.group(1), m.group(2)) else m.group(0), raw
     )
+
+
+# A complete native block can have a case-sensitive or qualified MCP name.
+TOOL_BLOCK_RE = re.compile(
+    r"\[\[[A-Za-z0-9_./:-]+\s*[^\]]*\]\]\s*\n?.*?\[\[END\]\]", re.DOTALL
+)
+
+
+# Qwen-style calls (#183). Consume a whole wrapper, even when truncated, so
+# its inner function cannot be mistaken for a complete standalone call.
+_XML_CALL_RE = re.compile(
+    r"<tool_call>\s*(?=<function=).*?(?:</tool_call>|\Z)|<function=.*?(?:</function>|\Z)",
+    re.DOTALL,
+)
+# Keep XML examples in an existing tool's payload literal.
+_NATIVE_OR_XML_RE = re.compile(TOOL_BLOCK_RE.pattern + "|" + _XML_CALL_RE.pattern, re.DOTALL)
+
+
+def strip_xml_tool_calls(raw: str) -> str:
+    """Hide complete calls, unfinished calls and stray tags on display."""
+    return re.sub(r"</?tool_call>|</function>", "", _XML_CALL_RE.sub("", raw))
+
+
+def normalize_xml_tool_calls(raw: str) -> str:
+    """Convert complete XML calls to ordinary blocks, leaving errors for exec_tools."""
+    if "<function=" not in raw:
+        return raw
+
+    def convert(match: re.Match) -> str:
+        text = match[0]
+        if text.startswith("[["):
+            return text
+        if text.startswith("<tool_call>"):
+            if not text.endswith("</tool_call>"):
+                return match[0]
+            text = text.removeprefix("<tool_call>").removesuffix("</tool_call>").strip()
+        fn = re.fullmatch(
+            r"<function=([A-Z][A-Z0-9_]*)([ \t]+[^<>\n]*)?>(.*?)</function>", text, re.DOTALL
+        )
+        if not fn:
+            return match[0]
+        name, attrs, body = fn.groups("")
+        body = body.strip()
+        # A body supplied with attributes is literal file content, even JSON.
+        if not attrs.strip() and body.startswith("{"):
+            try:
+                args = json.loads(body)
+            except (ValueError, RecursionError):
+                return match[0]
+            if not all(re.fullmatch(r"\w+", k) and isinstance(v, str) for k, v in args.items()):
+                return match[0]
+            body = args.pop("body", "")
+            attrs = "".join(f" {k}={shlex.quote(v)}" for k, v in args.items())
+        # Only one call may be represented by one function.
+        if any(c in attrs for c in "[]\r\n") or "[[END]]" in body or "</function>" in body:
+            return match[0]
+        return f"[[{name}{attrs}]]\n{body}\n[[END]]"
+
+    return _NATIVE_OR_XML_RE.sub(convert, raw)
 
 
 def _load_tool(name_lower: str, tool_file: Path):
@@ -303,6 +364,9 @@ def exec_tools(
     Tool search order: memory/tools/ → saku/tools/ → MCP tools (external servers)
     """
     # Normalize hallucinated formats before parsing (refs #28)
+    raw = normalize_xml_tool_calls(raw)
+    if "<function=" in raw and "<function=" in TOOL_BLOCK_RE.sub("", raw):
+        return ["[ERROR] invalid or incomplete XML tool call"]
     raw = _normalize_alternative_calls(raw, memory_root, code_root)
     results: list[str] = []
 

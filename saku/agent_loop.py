@@ -22,7 +22,10 @@ from .config import ContextConfig, DEFAULT_WORKING_BUDGET_TOKENS, LlmConfig
 from .context import enforce_budget, needs_compaction, trim_old_tool_results, truncate_history
 from .llm import chat_stream
 from .thinking import internal_markers_in, split_thinking, strip_tool_blocks
-from .transport import exec_tools, executable_text, list_tool_calls, tool_call_text
+from .transport import (
+    exec_tools, executable_text, list_tool_calls, normalize_xml_tool_calls,
+    strip_xml_tool_calls, tool_call_text,
+)
 from .verify import unbacked_writes
 
 
@@ -152,6 +155,9 @@ def run_agent_loop(
             action_taken = True
 
         thinking, visible = split_thinking(raw_reply)
+        # Expand XML after removing examples. An inline example must stay on
+        # one line until executable_text has removed it (#123, #183).
+        executable = normalize_xml_tool_calls(executable_text(visible))
         # #51: warn (without failing the turn) when the reply echoes prompt scaffolding.
         if log:
             leaked = internal_markers_in(visible)
@@ -165,7 +171,7 @@ def run_agent_loop(
 
         # Store the cleaned text in history so tool-call syntax is not echoed back
         # (which would make the model repeat the same tool calls).
-        work.append({"role": "assistant", "content": clean_visible or visible})
+        work.append({"role": "assistant", "content": clean_visible or strip_xml_tool_calls(executable)})
 
         # #127: a stream without [DONE] may be cut off mid-thought or mid-argument.
         # Keep its text for the transcript, but never start side effects from it.
@@ -179,7 +185,6 @@ def run_agent_loop(
         # were removed by split_thinking, and executable_text() drops fenced
         # code, inline code and quotes, so a documented or pondered tool call
         # never runs (#123).
-        executable = executable_text(visible)
         tool_names = list_tool_calls(executable)
         if tool_names:
             _status("tool: " + ", ".join(tool_names))

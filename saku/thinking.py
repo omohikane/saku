@@ -2,15 +2,12 @@
 
 import re
 
-from .transport import strip_single_bracket_calls
+from .transport import TOOL_BLOCK_RE, strip_single_bracket_calls, strip_xml_tool_calls
 
 # Complete blocks may carry an MCP tool's case-sensitive or qualified name
 # (`svc/getState`), so the name class is not uppercase-only here. The unclosed
 # variant below stays uppercase-only on purpose: `[[some link]]` prose must not
 # be stripped, and an unclosed block is never executed anyway (#123).
-TOOL_BLOCK_RE = re.compile(
-    r"\[\[[A-Za-z0-9_./:-]+\s*[^\]]*\]\]\s*\n?.*?\[\[END\]\]", re.DOTALL
-)
 UNCLOSED_TOOL_START_RE = re.compile(r"\[\[[A-Z_]+\s*[^\]]*\]\]", re.MULTILINE)
 
 # Prompt scaffolding the model sometimes echoes into its reply (#51): "[system] ..."
@@ -76,6 +73,7 @@ def strip_tool_blocks(text: str) -> str:
     (issue #51).
     """
     cleaned = TOOL_BLOCK_RE.sub("", text)
+    cleaned = strip_xml_tool_calls(cleaned)
     cleaned = UNCLOSED_TOOL_START_RE.sub("", cleaned)
     cleaned = strip_single_bracket_calls(cleaned)
     cleaned = sanitize_visible(cleaned)

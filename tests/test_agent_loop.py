@@ -163,6 +163,69 @@ def test_single_bracket_call_stripped_from_visible_text():
     assert thinking.strip_tool_blocks('[[READ_FILE path="x.md"]]\n[[END]]\nこんにちは') == "こんにちは"
 
 
+def test_xml_calls_use_the_normal_tool_loop():
+    """#183: read/write via attributes and JSON without echoing XML into chat."""
+    from unittest.mock import patch
+
+    write = '<tool_call>\n<function=WRITE_FILE path="study/my note.md">\n本文\n</function>\n</tool_call>'
+    read = '<function=READ_FILE>{"path":"study/my note.md"}</function>'
+    status, results = [], []
+    with tempfile.TemporaryDirectory() as tmp, patch.object(
+        agent_loop, "chat_stream", side_effect=[write, read, "完了"]
+    ):
+        root = Path(tmp)
+        result = agent_loop.run_agent_loop(
+            [{"role": "system", "content": "sys"}, {"role": "user", "content": "go"}],
+            LlmConfig(), _make_ctx(), root, _REPO_ROOT / "saku",
+            on_status=status.append, on_tool_result=results.append,
+        )
+        assert (root / "study/my note.md").read_text(encoding="utf-8") == "本文"
+    assert results[-1] == "[READ_FILE] 本文"
+    assert [s for s in status if s.startswith("tool:")] == ["tool: WRITE_FILE", "tool: READ_FILE"]
+    assert result.visible == "完了"
+    assert all(m["content"].strip() for m in result.history)
+    assert all("<function=" not in m["content"] and "<tool_call>" not in m["content"] for m in result.history)
+
+
+def test_xml_example_in_native_file_content_is_preserved():
+    example = '<function=READ_FILE>{"path":"meta.md"}</function>'
+    mcp = f"[[svc/getNote]]\n{example}\n[[END]]"
+    assert transport.normalize_xml_tool_calls(mcp) == mcp
+    raw = f'[[WRITE_FILE path="study/example.md"]]\n{example}\n[[END]]'
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        results = transport.exec_tools(raw, root, _REPO_ROOT / "saku")
+        assert len(results) == 1 and "[OK]" in results[0]
+        assert (root / "study/example.md").read_text(encoding="utf-8") == example
+
+
+def test_xml_calls_require_complete_actionable_text():
+    from unittest.mock import patch
+
+    call = '<tool_call><function=READ_FILE path="meta.md"></function></tool_call>'
+    examples = f"<think>{call}</think>\n```\n{call}\n```\n`{call}`\n> {call}\nOK"
+    with tempfile.TemporaryDirectory() as tmp, patch.object(
+        agent_loop, "chat_stream", side_effect=[examples]
+    ):
+        root = Path(tmp)
+        result = agent_loop.run_agent_loop(
+            [{"role": "system", "content": "sys"}, {"role": "user", "content": "go"}],
+            LlmConfig(), _make_ctx(), root, _REPO_ROOT / "saku",
+        )
+        assert result.tool_calls == 0
+        disabled = transport.exec_tools(call, root, _REPO_ROOT / "saku", allowed_tools=set())
+        assert len(disabled) == 1 and "not allowed" in disabled[0]
+        for bad in (
+            call.removesuffix("</tool_call>"),
+            '<function=READ_FILE>{"path":</function>',
+            "<function=bad name></function>",
+            "<function=UNKNOWN_TOOL></function>",
+        ):
+            errors = transport.exec_tools(bad, root, _REPO_ROOT / "saku")
+            assert len(errors) == 1 and "[ERROR]" in errors[0], (bad, errors)
+    assert thinking.strip_tool_blocks("OK\n<tool_call>\n<function=READ_FILE>") == "OK"
+
+
 def test_internal_prompt_fragments_are_stripped():
     """#51: echoed prompt scaffolding must not reach chat.md / the journal."""
     leak = (
