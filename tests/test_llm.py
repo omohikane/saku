@@ -199,6 +199,11 @@ def test_display_does_not_depend_on_chunk_boundaries():
     assert "READ_FILE" not in one_shot
     assert "Hello 1 < 2" in one_shot
 
+    call = '<function=READ_FILE>{"path":"meta.md"}</function>'
+    for block in (call, f"<tool_call>\n{call}\n</tool_call>"):
+        text = f"Hello 1 < 2{block} Done"
+        assert render([text]) == render(list(text)) == "Hello 1 < 2 Done\n"
+
 
 def test_load_profile_expands_api_key_from_env():
     import os

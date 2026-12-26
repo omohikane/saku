@@ -199,6 +199,13 @@ def _hold_point(visible: str) -> int:
     boundaries. Hold an unclosed ``[[...`` (until ``[[END]]``) and an unclosed
     single-bracket tag (``[`` without ``]``).
     """
+    # Hold partial XML markers until strip_tool_blocks can recognize them.
+    start = visible.rfind("<")
+    if start >= 0 and any(
+        tag.startswith(visible[start:])
+        for tag in ("<tool_call>", "</tool_call>", "<function=", "</function>")
+    ):
+        visible = visible[:start]
     i = visible.rfind("[")
     while i != -1:
         rest = visible[i:]

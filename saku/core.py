@@ -426,6 +426,9 @@ def _build_static_sections() -> str:
             "# Capabilities & Tools",
             (
                 "## Available Tools\n"
+                "Always use [[NAME args]] followed by the body and [[END]] on separate lines. "
+                "Never use XML or JSON to mark a tool call.\n"
+                'Use paths relative to the memory root for memory files (e.g. "meta.md").\n'
                 "\n"
                 "To list files in a directory:\n"
                 '[[LIST_DIR path="journal/"]]\n'
